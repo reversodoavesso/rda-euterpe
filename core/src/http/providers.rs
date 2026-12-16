@@ -88,6 +88,12 @@ pub async fn upsert(State(state): State<AppState>, Json(body): Json<ProviderUpse
     if let Some(kind) = body.kind.as_deref().and_then(Wire::parse) {
         provider.kind = kind;
     }
+    // Trocar o endereço sem mandar a chave junto apaga a chave salva: ela
+    // foi dada para o endereço antigo e não deve seguir para um servidor novo.
+    let endpoint_changed = body
+        .base_url
+        .as_deref()
+        .is_some_and(|u| !same_base_url(u, &provider.base_url));
     if let Some(base_url) = body.base_url {
         provider.base_url = base_url;
     }
@@ -104,6 +110,9 @@ pub async fn upsert(State(state): State<AppState>, Json(body): Json<ProviderUpse
         provider.curation_model = body.curation_model;
     }
 
+    if endpoint_changed && body.api_key.is_none() {
+        let _ = crate::secrets::delete_provider_key_at(&state.cfg.data_dir, &provider.id);
+    }
     if let Some(key) = body.api_key.as_deref() {
         if let Err(err) =
             crate::secrets::set_provider_key_at(&state.cfg.data_dir, &provider.id, key)
@@ -253,10 +262,14 @@ pub async fn models(State(state): State<AppState>, Query(q): Query<ModelsQuery>)
                 .into_response(),
         },
     };
+    // Mesma regra do teste: a chave salva só vai para o endereço configurado.
+    let same_endpoint = q.base_url.as_deref().is_none_or(|u| same_base_url(u, &base_url));
     let base_url = q.base_url.unwrap_or(base_url);
-    let key = q
-        .api_key
-        .or_else(|| crate::secrets::provider_key_at(&state.cfg.data_dir, &provider_id));
+    let key = q.api_key.or_else(|| {
+        same_endpoint
+            .then(|| crate::secrets::provider_key_at(&state.cfg.data_dir, &provider_id))
+            .flatten()
+    });
     let spec = ProviderConfig {
         id: provider_id.clone(),
         name: provider_id.clone(),

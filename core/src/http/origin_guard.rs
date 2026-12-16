@@ -14,7 +14,7 @@
 //!   `host_not_allowed`.
 //!
 //! Origens permitidas: o renderer do Spotify desktop
-//! (`https://xpui.app.spotify.com` e demais `https://*.spotify.com`), os
+//! (`https://xpui.app.spotify.com`), os
 //! esquemas internos `sp:` / `spotify:`, páginas servidas em loopback e as
 //! origens extras da variável `EUTERPE_ALLOWED_ORIGINS` (separadas por
 //! vírgula; `*` desliga a checagem de origem).
@@ -30,6 +30,9 @@ use crate::AppState;
 
 /// Variável de ambiente com origens extras permitidas.
 pub const EXTRA_ORIGINS_ENV: &str = "EUTERPE_ALLOWED_ORIGINS";
+
+/// Host do renderer do Spotify desktop, onde rodam a extensão e o custom app.
+pub const SPOTIFY_RENDERER_HOST: &str = "xpui.app.spotify.com";
 
 fn extra_origins() -> Vec<String> {
     std::env::var(EXTRA_ORIGINS_ENV)
@@ -86,7 +89,9 @@ pub fn origin_allowed(origin: &str) -> bool {
     };
     match scheme.as_str() {
         "https" => {
-            host == "spotify.com" || host.ends_with(".spotify.com") || is_loopback_host(&host)
+            // Só o renderer do cliente desktop. Outros subdomínios da Spotify
+            // (fórum, web player) não precisam falar com o daemon.
+            host == SPOTIFY_RENDERER_HOST || is_loopback_host(&host)
         }
         "http" => is_loopback_host(&host),
         _ => false,
@@ -177,6 +182,8 @@ mod tests {
             "https://evil.example",
             "https://spotify.com.evil.example",
             "https://evilspotify.com",
+            "https://community.spotify.com",
+            "https://open.spotify.com",
             "http://xpui.app.spotify.com",
             "http://192.168.0.10",
             "null",

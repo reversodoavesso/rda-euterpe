@@ -259,3 +259,42 @@ async fn provider_test_never_sends_the_saved_key_to_another_address() {
         assert!(!leaked, "a chave salva vazou para {}", other.uri());
     }
 }
+
+#[tokio::test]
+async fn models_listing_and_endpoint_change_do_not_leak_the_saved_key() {
+    use wiremock::{matchers::any, Mock, MockServer, ResponseTemplate};
+    let daemon = spawn().await;
+    let data_dir = daemon.state.cfg.data_dir.clone();
+    euterpe::secrets::set_provider_key_at(&data_dir, "deepseek", "sk-guardada-456").unwrap();
+
+    let other = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "data": [] })))
+        .mount(&other)
+        .await;
+
+    // GET /models com outro base_url (dá para disparar com <img>, sem Origin).
+    let _ = daemon
+        .http()
+        .get(format!("{}/models", daemon.base()))
+        .query(&[("provider", "deepseek"), ("base_url", other.uri().as_str())])
+        .send()
+        .await
+        .unwrap();
+    for req in other.received_requests().await.unwrap_or_default() {
+        assert!(
+            !req.headers.iter().any(|(_, v)| v.to_str().unwrap_or("").contains("sk-guardada-456")),
+            "/models mandou a chave salva para outro endereço"
+        );
+    }
+
+    // Trocar o endereço sem mandar chave apaga a chave salva.
+    daemon
+        .http()
+        .post(format!("{}/providers", daemon.base()))
+        .json(&json!({ "id": "deepseek", "baseUrl": other.uri() }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(euterpe::secrets::provider_key_at(&data_dir, "deepseek"), None);
+}

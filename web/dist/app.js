@@ -3774,11 +3774,14 @@ function approvalGateBanner(pending) {
       "O fluxo pausou no portão de aprovação antes de executar alterações no Spotify.",
     ),
     h("div", { class: "small" }, "Ação proposta: ", h("strong", {}, pending.action_type || "Publicação Curatorial")),
+    h("div", { class: "small" }, "Faixas a publicar: ", h("strong", {}, String(pending.payload?.tracks_count ?? 0))),
     h("div", { class: "approval-hash-code rda-kbd rda-kbd--md" }, "Hash Canônico Único: " + pending.payload_hash),
     h(
       "div",
       { class: "row", style: "margin-top:6px;gap:8px" },
-      button("Aprovar e Publicar no Spotify", async () => {
+      !pending.payload?.tracks_count &&
+        h("div", { class: "small muted" }, "Nenhuma faixa selecionada nesta curadoria; não há o que publicar ainda."),
+      pending.payload?.tracks_count > 0 && button("Aprovar e Publicar no Spotify", async () => {
         try {
           const res = await api("/curations/" + state.activeCuration.id + "/execute", "POST", {
             approval_id: pending.approval_id,
@@ -3786,15 +3789,17 @@ function approvalGateBanner(pending) {
             payload_hash: pending.payload_hash,
           });
           state.workflowExecution.pending_approval = null;
+          render();
           // A publicação vira uma alteração normal: aparece na revisão e o
-          // resultado real chega pelo acompanhamento do job.
+          // resultado real chega pelo acompanhamento do job. O nome
+          // "publish_curation" evita que o job mexa no rascunho aberto.
           state.jobs.add(res.job.id);
           toast("Publicação enviada. Confira a revisão no Spotify.");
-          await refreshProposals();
           safe(async () => {
-            await watchJob(res.job.id, "create_playlist", res.arguments);
+            await watchJob(res.job.id, "publish_curation", res.arguments);
             await loadCurations();
           });
+          safe(refreshProposals);
         } catch (err) {
           showError(err);
         }

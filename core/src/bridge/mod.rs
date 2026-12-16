@@ -293,7 +293,11 @@ impl Bridge {
                     let guarded=self.is_headless()&&args.get("expected_revision").and_then(serde_json::Value::as_str).is_some_and(|s|!s.is_empty());
                     // `complete`: a extensão devolve a playlist inteira ou falha, em vez de
                     // uma lista vazia/cortada que o undo restauraria por cima de tudo.
-                    let snap_args = if guarded{serde_json::json!({"playlist_id":playlist_id,"response_format":"manifest"})}else{serde_json::json!({ "playlist_id": playlist_id, "complete": true })};
+                    // Só as escritas de faixas dependem do snapshot para o undo;
+                    // renomear, trocar capa ou apagar seguem sem ele, como antes.
+                    let track_write = matches!(name, "add_tracks" | "remove_tracks" | "replace_playlist_tracks");
+                    let strict = self.is_headless() || track_write;
+                    let snap_args = if guarded{serde_json::json!({"playlist_id":playlist_id,"response_format":"manifest"})}else if track_write{serde_json::json!({ "playlist_id": playlist_id, "complete": true })}else{serde_json::json!({ "playlist_id": playlist_id })};
                     if let Some(store) = opts.store {
                         let mut snapshot=self
                             .raw_call(cfg, &snap_id, "get_playlist_tracks", snap_args, None)
@@ -338,19 +342,22 @@ impl Bridge {
                                     )?;
                                     Ok(())
                                 });
-                                if saved.is_err() && self.is_headless() {
+                                if saved.is_err() && strict {
                                     return ToolResult::err("snapshot_unavailable");
                                 }
                             }
                             // Limite do Spotify: devolve o erro com o tempo de espera.
-                            limited if limited.code.as_deref() == Some("rate_limited") => {
+                            limited if strict && limited.code.as_deref() == Some("rate_limited") => {
                                 return limited
                             }
-                            _ => {
+                            _ if strict => {
                                 // Sem snapshot o undo restauraria um estado antigo
-                                // (ou nenhum): não escreve sem ter como desfazer.
+                                // (ou nenhum): não escreve faixas sem ter como desfazer.
                                 tracing::warn!(call = %call_id, "snapshot indisponível; escrita cancelada");
                                 return ToolResult::err("snapshot_unavailable");
+                            }
+                            _ => {
+                                tracing::warn!(call = %call_id, "snapshot indisponível; seguindo sem restaurável");
                             }
                         }
                     }

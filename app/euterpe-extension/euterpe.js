@@ -433,7 +433,9 @@
             let offset = 0;
             while (offset < maxItems) {
               const res = await PlaylistAPI.getContents(uri, { offset, limit: MAX_PAGE_SIZE });
-              const page = res && Array.isArray(res.items) ? res.items : [];
+              // Formato inesperado não pode virar "playlist vazia": cai para a Web API.
+              if (!res || !Array.isArray(res.items)) throw new Error("unexpected_getContents_shape");
+              const page = res.items;
               items.push(...page);
               if (page.length < MAX_PAGE_SIZE) break;
               offset += MAX_PAGE_SIZE;
@@ -1917,8 +1919,19 @@
             const parts = chunk(uris, 100);
             const tracksUrl = `${API}/playlists/${idOf(args.playlist_id)}/tracks`;
             await api(tracksUrl, { method: "PUT", body: { uris: parts[0] || [] } });
-            for (const part of parts.slice(1)) {
-              await api(tracksUrl, { method: "POST", body: { uris: part } });
+            let written = (parts[0] || []).length;
+            try {
+              for (const part of parts.slice(1)) {
+                await api(tracksUrl, { method: "POST", body: { uris: part } });
+                written += part.length;
+              }
+            } catch (err) {
+              // O PUT já trocou a playlist: avisa que ela ficou pela metade.
+              return {
+                ok: false,
+                code: "partial_replace",
+                data: { written, total: uris.length, cause: err && err.code === 429 ? "rate_limited" : String(err?.message || err) },
+              };
             }
             data = { replaced: uris.length };
             break;

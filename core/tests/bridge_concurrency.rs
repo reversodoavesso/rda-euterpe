@@ -297,3 +297,41 @@ async fn desktop_write_is_cancelled_when_the_snapshot_fails() {
     assert_eq!(result, ToolResult::err("snapshot_unavailable"));
     assert_eq!(writes.load(Ordering::SeqCst), 0, "nada pode ser escrito sem snapshot");
 }
+
+#[tokio::test]
+async fn desktop_rename_still_works_when_the_snapshot_fails() {
+    let daemon = spawn().await;
+    let writes = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&writes);
+    let _ext = fake_extension(&daemon, move |name, _args| {
+        if name == "get_playlist_tracks" {
+            return error_response("snapshot_unavailable");
+        }
+        seen.fetch_add(1, Ordering::SeqCst);
+        json!({ "ok": true })
+    });
+    wait_for_client(&daemon).await;
+
+    let opts = CallOptions {
+        call_id: "w2".to_string(),
+        session_id: "s".to_string(),
+        locale: "en".to_string(),
+        mutation: MutationPolicy::Allow,
+        snapshot: true,
+        store: Some(&daemon.state.store),
+        sessions_dir: None,
+        timeout_ms: 10_000,
+    };
+    let result = daemon
+        .state
+        .bridge
+        .call_tool(
+            &daemon.state.cfg,
+            "set_playlist_details",
+            json!({ "playlist_id": "p", "name": "Novo nome" }),
+            opts,
+        )
+        .await;
+    assert!(result.ok, "renomear não depende do snapshot de faixas: {result:?}");
+    assert_eq!(writes.load(Ordering::SeqCst), 1);
+}
