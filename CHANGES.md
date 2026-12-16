@@ -1,5 +1,29 @@
 # Euterpe — Changes
 
+# Correções de segurança e bugs (auditoria de 2026-12-16)
+
+**Status:** 306 testes Rust, 59 testes Python e 26 testes do front web passando. `cargo clippy --all-targets -D warnings` limpo. `cargo fmt --check` já falhava antes desta mudança em vários arquivos; só o arquivo novo foi formatado.
+
+## Segurança
+
+1. **Daemon no modo desktop fechado para sites externos** (`core/src/http/origin_guard.rs`): requisições com `Origin` fora da lista (renderer do Spotify `https://*.spotify.com`, `sp:`/`spotify:`, páginas em loopback e `EUTERPE_ALLOWED_ORIGINS`) recebem 403 `origin_not_allowed`. Com o daemon em loopback, `Host` não loopback recebe 403 `host_not_allowed` (DNS rebinding). O CORS deixou de ser `*`. Clientes sem `Origin` (MCP, proxy stdio, scripts) não mudam.
+2. **`POST /providers/test` não manda mais a chave salva para outro endereço**: com `baseUrl` diferente do configurado, o teste só usa a chave enviada na própria requisição.
+3. **Sem segredos padrão no cliente RDA AI** (`web/rda_ai_client.py`): sem `RDA_AI_M2M_SECRET` / `RDA_AI_DELEGATION_SECRET` a assinatura falha com `MissingSecretError` em vez de usar um valor fixo do código.
+
+## Bugs
+
+1. **Undo restaurava a playlist já modificada**: o observador de mudanças gravava o estado novo como snapshot de undo. Agora grava em `playlist_observed`, e o undo só usa snapshots feitos antes de uma escrita do Euterpe.
+2. **Snapshot vazio ou cortado em 300 faixas**: o snapshot antes de escrever pede `complete: true`; a extensão lê até 10.000 faixas e falha (`snapshot_unavailable` / `snapshot_incomplete`) em vez de devolver lista vazia ou cortada. No desktop, sem snapshot a escrita é cancelada.
+3. **429 perdia o tempo de espera**: o `data` (com `retry_after_seconds`) do erro da extensão agora chega ao loop e ao MCP.
+4. **"Aprovar e Publicar" não publicava**: a aprovação pendente fica em `curation_runs`; o botão confere o hash, recusa se a curadoria mudou, cria a playlist com as faixas aprovadas (uma única vez) e marca a curadoria como concluída quando o Spotify confirma. Etapas de pesquisa só aceitam ferramentas de leitura; `status` e `dramaturgia` passam a ser validados.
+5. **Substituir faixas acima de 100 pela Web API falhava**: o caminho Web faz `PUT` com as primeiras 100 e acrescenta o resto em blocos de 100. O caminho interno lê a playlist inteira antes de substituir.
+6. **`restore_library`**: `backup_id` só aceita nome simples (sem pastas ou `..`), e a tool respeita o `deny` e a lista de permitidas do gate como as outras escritas.
+
+## A testar no Spotify de verdade
+
+- A origem do renderer usada pela extensão e pelo custom app. Se algum cliente for recusado, o log do daemon mostra a origem e ela pode ir em `EUTERPE_ALLOWED_ORIGINS`.
+- Substituição de playlist com mais de 100 faixas pela Web API.
+
 # v2.4 — Multiplataforma, Autostart Nativo e Gestão de Playlists (45 Tools)
 
 **Data:** 2026-10-20 · **Status:** 140 testes unitários + 12 suites de integração em `core/` passando; testes de plataforma em `app/tests/` passando; smoke tests de ciclo de vida e daemon passando (100% verde).

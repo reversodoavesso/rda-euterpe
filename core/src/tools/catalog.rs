@@ -170,7 +170,9 @@ pub fn mutating() -> &'static [String] {
 }
 
 pub fn is_mutating(name: &str) -> bool {
-    name == "selection_apply" || raw().mutating.iter().any(|n| n == name)
+    // `restore_library` é tool de servidor, mas recria playlists: precisa
+    // respeitar o `deny` e a lista de permitidas como as demais escritas.
+    matches!(name, "selection_apply" | "restore_library") || raw().mutating.iter().any(|n| n == name)
 }
 
 /// Esquemas no formato OpenAI (`allToolSchemas`).

@@ -26,17 +26,51 @@ async fn config_exposes_secret_and_version() {
     assert_eq!(body["version"], euterpe::VERSION);
     assert_eq!(body["app"], "euterpe");
 
-    // CORS liberado (a UI roda na origem do Spotify).
+    // CORS só para a origem do Spotify (a UI roda no renderer do cliente).
     let res = daemon
         .http()
         .get(format!("{}/config", daemon.base()))
+        .header("origin", "https://xpui.app.spotify.com")
         .send()
         .await
         .unwrap();
+    assert_eq!(res.status(), 200);
     assert_eq!(
         res.headers().get("access-control-allow-origin").unwrap(),
-        "*"
+        "https://xpui.app.spotify.com"
     );
+}
+
+#[tokio::test]
+async fn foreign_websites_cannot_reach_the_daemon() {
+    let daemon = spawn().await;
+    for (path, post) in [("/config", false), ("/storage/erase", true), ("/chat", true)] {
+        let req = if post {
+            daemon.http().post(format!("{}{path}", daemon.base())).body("{}")
+        } else {
+            daemon.http().get(format!("{}{path}", daemon.base()))
+        };
+        let res = req.header("origin", "https://evil.example").send().await.unwrap();
+        assert_eq!(res.status(), 403, "{path} deveria recusar origem estranha");
+        assert!(res.headers().get("access-control-allow-origin").is_none());
+        let body: serde_json::Value = res.json().await.unwrap();
+        assert_eq!(body["error"], "origin_not_allowed");
+    }
+}
+
+#[tokio::test]
+async fn dns_rebinding_host_is_rejected() {
+    let daemon = spawn().await;
+    let res = daemon
+        .http()
+        .get(format!("{}/config", daemon.base()))
+        .header("host", "attacker.example:8337")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 403);
+    let body: serde_json::Value = res.json().await.unwrap();
+    assert_eq!(body["error"], "host_not_allowed");
 }
 
 #[tokio::test]

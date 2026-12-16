@@ -163,7 +163,7 @@ pub fn fake_extension(
             let mut payload = json!({ "type": "tool.result", "id": id, "ok": true });
             if result.get("__error").is_some() {
                 payload["ok"] = json!(false);
-                payload["data"] = Value::Null;
+                payload["data"] = result.get("__data").cloned().unwrap_or(Value::Null);
                 payload["code"] = result["__error"].clone();
             } else {
                 payload["data"] = result;
@@ -189,4 +189,10 @@ pub fn default_responder(name: &str, _args: &Value) -> Value {
 /// Resposta de erro com um código.
 pub fn error_response(code: &str) -> Value {
     json!({ "__error": code })
+}
+
+/// Resposta de erro com código e dados (ex.: `retry_after_seconds`).
+#[allow(dead_code)]
+pub fn error_response_with_data(code: &str, data: Value) -> Value {
+    json!({ "__error": code, "__data": data })
 }

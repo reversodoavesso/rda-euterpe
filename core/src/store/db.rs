@@ -51,6 +51,15 @@ const DIFFS_SQL: &str = r#"
       FOREIGN KEY (parent_diff_id) REFERENCES playlist_diffs(id)
     );
     CREATE INDEX IF NOT EXISTS idx_playlist_diffs_pid ON playlist_diffs(playlist_id, id);
+    -- Último estado visto pelo observador de mudanças. Fica separado de
+    -- `snapshots`: o undo só pode restaurar o estado anterior a uma escrita
+    -- do Euterpe, nunca o estado que o próprio observador acabou de ver.
+    CREATE TABLE IF NOT EXISTS playlist_observed (
+      playlist_id TEXT PRIMARY KEY,
+      uris TEXT NOT NULL,
+      hash TEXT,
+      updated_at INTEGER NOT NULL
+    );
 "#;
 
 /// Aplica schema + migrações aditivas (idempotente).

@@ -53,6 +53,35 @@ pub fn latest_snapshot_id(conn: &Connection, playlist_id: &str) -> Option<i64> {
     .ok()
 }
 
+/// Grava o último estado da playlist visto pelo observador (não é snapshot
+/// de undo).
+pub fn save_observed(
+    conn: &Connection,
+    playlist_id: &str,
+    uris: &[String],
+    hash: &str,
+) -> rusqlite::Result<()> {
+    let body = serde_json::to_string(uris).unwrap_or_else(|_| "[]".to_string());
+    conn.execute(
+        "INSERT INTO playlist_observed (playlist_id, uris, hash, updated_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT(playlist_id) DO UPDATE SET uris = excluded.uris, hash = excluded.hash, updated_at = excluded.updated_at",
+        rusqlite::params![playlist_id, body, hash, chrono::Utc::now().timestamp_millis()],
+    )?;
+    Ok(())
+}
+
+/// Último estado visto pelo observador.
+pub fn get_observed(conn: &Connection, playlist_id: &str) -> Option<Vec<String>> {
+    let raw: String = conn
+        .query_row(
+            "SELECT uris FROM playlist_observed WHERE playlist_id = ?",
+            [playlist_id],
+            |r| r.get(0),
+        )
+        .ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
 /// Registra um delta incremental na tabela `playlist_diffs`.
 pub fn record_diff(
     conn: &Connection,
@@ -133,6 +162,24 @@ pub fn get_diff_history(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn observed_state_never_becomes_an_undo_snapshot() {
+        let store = crate::store::Store::in_memory().unwrap();
+        store
+            .with(|c| {
+                save_snapshot(c, "p", &["antes".into()]);
+                save_observed(c, "p", &["depois".into()], "h1")?;
+                save_observed(c, "p", &["depois".into(), "mais".into()], "h2")?;
+                Ok(())
+            })
+            .unwrap();
+        let (undo, observed) = store
+            .with(|c| Ok((get_latest_snapshot(c, "p"), get_observed(c, "p"))))
+            .unwrap();
+        assert_eq!(undo, Some(vec!["antes".to_string()]));
+        assert_eq!(observed, Some(vec!["depois".to_string(), "mais".to_string()]));
+    }
 
     #[test]
     fn latest_snapshot_wins_and_undo_hides_it() {

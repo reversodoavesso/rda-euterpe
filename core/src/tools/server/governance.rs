@@ -191,13 +191,27 @@ pub async fn backup_library(ctx: &ServerToolContext<'_>) -> ToolResult {
     }))
 }
 
+/// Nome do arquivo de backup a partir do id. Aceita só o nome simples
+/// (`snapshot-20261216-101500` ou com `.json`): nada de pastas, `..` ou
+/// caminhos absolutos, para não ler arquivos fora da pasta de backups.
+pub fn backup_file_name(backup_id: &str) -> Option<String> {
+    let id = backup_id.trim();
+    let stem = id.strip_suffix(".json").unwrap_or(id);
+    let valid = !stem.is_empty()
+        && stem.len() <= 128
+        && !stem.starts_with('.')
+        && stem
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        && !stem.contains("..");
+    valid.then(|| format!("{stem}.json"))
+}
+
 /// Restaura o estado da biblioteca a partir de um backup prévio em disco.
 pub async fn restore_library(backup_id: &str, ctx: &ServerToolContext<'_>) -> ToolResult {
     let backup_dir = paths::backups_dir();
-    let file_name = if backup_id.ends_with(".json") {
-        backup_id.to_string()
-    } else {
-        format!("{backup_id}.json")
+    let Some(file_name) = backup_file_name(backup_id) else {
+        return ToolResult::err("invalid_backup_id");
     };
     let file_path = backup_dir.join(file_name);
 
@@ -280,4 +294,18 @@ pub async fn get_playlist_history(
         "versions_count": history.len(),
         "history": history,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backup_id_cannot_escape_the_backups_folder() {
+        assert_eq!(backup_file_name("snapshot-20261216-101500").as_deref(), Some("snapshot-20261216-101500.json"));
+        assert_eq!(backup_file_name("snapshot-1.json").as_deref(), Some("snapshot-1.json"));
+        for bad in ["../secrets", "..\\x", "/etc/passwd", "a/b", "C:\\x", "", ".hidden", "a..b", "x\0"] {
+            assert_eq!(backup_file_name(bad), None, "{bad} deveria ser recusado");
+        }
+    }
 }

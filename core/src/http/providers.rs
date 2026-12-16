@@ -285,6 +285,12 @@ pub async fn models(State(state): State<AppState>, Query(q): Query<ModelsQuery>)
     }
 }
 
+/// Compara dois endereços ignorando maiúsculas, espaços e `/` no fim.
+fn same_base_url(a: &str, b: &str) -> bool {
+    let norm = |s: &str| s.trim().trim_end_matches('/').to_ascii_lowercase();
+    norm(a) == norm(b)
+}
+
 #[derive(Debug, Deserialize)]
 pub struct TestRequest {
     pub provider: Option<String>,
@@ -315,10 +321,16 @@ pub async fn test(State(state): State<AppState>, Json(body): Json<TestRequest>) 
     };
     let model = body.model.unwrap_or_else(|| state.effective().active_model);
     let base_url = body.base_url.unwrap_or_else(|| preset.base_url.clone());
-    let key = body
-        .api_key
-        .clone()
-        .or_else(|| crate::secrets::provider_key_at(&state.cfg.data_dir, &provider_id));
+    // A chave guardada só vai para o endereço já configurado do provedor.
+    // Um teste com outro `baseUrl` precisa trazer a própria chave; do
+    // contrário qualquer chamador poderia mandar a chave salva para um
+    // servidor dele.
+    let same_endpoint = same_base_url(&base_url, &preset.base_url);
+    let key = body.api_key.clone().or_else(|| {
+        same_endpoint
+            .then(|| crate::secrets::provider_key_at(&state.cfg.data_dir, &provider_id))
+            .flatten()
+    });
     let spec = ProviderConfig { base_url, ..preset };
     let started = std::time::Instant::now();
     match crate::providers::registry::build(&spec, key, &model) {

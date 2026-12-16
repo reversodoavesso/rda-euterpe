@@ -16,6 +16,9 @@
     const WS_URL = "ws://127.0.0.1:8337/ws";
     const API = "https://api.spotify.com/v1";
     const MAX_PLAYLIST_TRACKS = 300;
+    // Snapshot para desfazer e observador de mudanças precisam da playlist
+    // inteira: uma lista cortada em 300 faixas apagaria o resto no undo.
+    const MAX_SNAPSHOT_TRACKS = 10000;
     const MAX_SAVED_TRACKS = 200;
     const MAX_LIBRARY_ITEMS = 200;
     const PAGE_SIZE = 50;
@@ -449,7 +452,9 @@
             const uri = playlistUri(ref);
             const items = [];
             let offset = 0;
-            while (offset < 1000) {
+            // Lê a playlist inteira: substituir ou remover com uma lista
+            // cortada deixaria faixas antigas para trás.
+            while (offset < MAX_SNAPSHOT_TRACKS) {
               const res = await PlaylistAPI.getContents(uri, { offset, limit: MAX_PAGE_SIZE });
               const page = res && Array.isArray(res.items) ? res.items : [];
               items.push(...page);
@@ -1563,15 +1568,21 @@
 
           case "get_playlist_tracks": {
             // Tier 1 (PlaylistAPI, client store) -> Tier 3 (Web API).
-            let tracks = await Access.platform.playlistTracks(args.playlist_id, MAX_PLAYLIST_TRACKS);
+            // `complete: true` (snapshot antes de escrever) exige a lista
+            // inteira: falha em vez de devolver vazio ou cortado.
+            const complete = args.complete === true;
+            const cap = complete ? MAX_SNAPSHOT_TRACKS + 1 : MAX_PLAYLIST_TRACKS;
+            let tracks = await Access.platform.playlistTracks(args.playlist_id, cap);
             if (tracks === null) {
               try {
-                const items = await paginate(`/playlists/${idOf(args.playlist_id)}/tracks`, PAGE_SIZE, MAX_PLAYLIST_TRACKS);
+                const items = await paginate(`/playlists/${idOf(args.playlist_id)}/tracks`, complete ? MAX_PAGE_SIZE : PAGE_SIZE, cap);
                 tracks = items.map(mapTrack);
               } catch (err) {
+                if (complete) throw err && err.code === 429 ? err : new Error("snapshot_unavailable");
                 tracks = [];
               }
             }
+            if (complete && tracks.length > MAX_SNAPSHOT_TRACKS) throw new Error("snapshot_incomplete");
             data = tracks || [];
             break;
           }
@@ -1901,7 +1912,14 @@
               data = { replaced: uris.length };
               break;
             }
-            await api(`${API}/playlists/${idOf(args.playlist_id)}/tracks`, { method: "PUT", body: { uris } });
+            // Web API: o PUT aceita no máximo 100 faixas. Substitui com as
+            // primeiras 100 e acrescenta o resto em blocos de 100, na ordem.
+            const parts = chunk(uris, 100);
+            const tracksUrl = `${API}/playlists/${idOf(args.playlist_id)}/tracks`;
+            await api(tracksUrl, { method: "PUT", body: { uris: parts[0] || [] } });
+            for (const part of parts.slice(1)) {
+              await api(tracksUrl, { method: "POST", body: { uris: part } });
+            }
             data = { replaced: uris.length };
             break;
           }
@@ -2184,8 +2202,9 @@
           playlistTimers.delete(pid);
           try {
             // Leitura interna Tier 1 em memória (0 requisições HTTP)
-            const tracks = await Access.platform.playlistTracks(pid, MAX_PLAYLIST_TRACKS);
-            if (!tracks) return;
+            const tracks = await Access.platform.playlistTracks(pid, MAX_SNAPSHOT_TRACKS + 1);
+            // Lista cortada geraria um diff falso (faixas "removidas").
+            if (!tracks || tracks.length > MAX_SNAPSHOT_TRACKS) return;
             const uris = tracks.map((t) => t.uri).filter(Boolean);
             const currentHash = fnv1a64(uris.join(","));
 

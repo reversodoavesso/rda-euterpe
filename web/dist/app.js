@@ -3780,21 +3780,35 @@ function approvalGateBanner(pending) {
       { class: "row", style: "margin-top:6px;gap:8px" },
       button("Aprovar e Publicar no Spotify", async () => {
         try {
-          await api("/curations/" + state.activeCuration.id + "/execute", "POST", {
+          const res = await api("/curations/" + state.activeCuration.id + "/execute", "POST", {
             approval_id: pending.approval_id,
             approved: true,
             payload_hash: pending.payload_hash,
           });
-          toast("Aprovação registrada com sucesso.");
           state.workflowExecution.pending_approval = null;
-          await loadCurations();
+          // A publicação vira uma alteração normal: aparece na revisão e o
+          // resultado real chega pelo acompanhamento do job.
+          state.jobs.add(res.job.id);
+          toast("Publicação enviada. Confira a revisão no Spotify.");
+          await refreshProposals();
+          safe(async () => {
+            await watchJob(res.job.id, "create_playlist", res.arguments);
+            await loadCurations();
+          });
         } catch (err) {
           showError(err);
         }
       }, "primary small"),
-      button("Recusar / Modificar", () => {
+      button("Recusar / Modificar", async () => {
+        try {
+          await api("/curations/" + state.activeCuration.id + "/execute", "POST", {
+            approval_id: pending.approval_id,
+            approved: false,
+          });
+        } catch (err) {}
         state.workflowExecution.pending_approval = null;
         toast("Execução cancelada.");
+        await loadCurations();
         render();
       }, "ghost small"),
     ),

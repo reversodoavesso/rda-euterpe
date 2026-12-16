@@ -2,11 +2,13 @@
 from contextlib import contextmanager
 import http.client
 import json
+import os
 from pathlib import Path
 import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 import uuid
 
 from curation import (
@@ -17,8 +19,11 @@ from curation import (
     compute_approval_hash,
     validate_dag,
 )
-from rda_ai_client import RdaAiClient, issue_delegation_grant, issue_workload_token
+from rda_ai_client import MissingSecretError, RdaAiClient, issue_delegation_grant, issue_workload_token
 from server import COOKIE, make_server
+
+
+WRITES = []
 
 
 class FakeWorker:
@@ -26,6 +31,9 @@ class FakeWorker:
         self.pending = []
 
     def tool(self, name, args):
+        if name == "create_playlist":
+            WRITES.append((name, args))
+            return True, {"playlist_id": "pl_new"}
         if name in {"get_saved_tracks", "search_spotify", "get_playlists"}:
             return True, {"tracks": [{"id": "t1", "name": "Faixa Teste", "artists": [{"name": "Artista A"}]}]}
         return True, {"ok": True}
@@ -123,10 +131,23 @@ class CurationWorkflowTests(unittest.TestCase):
         self.assertEqual(h1, h2, "Payload hash must be canonically sorted and identical")
 
     def test_rda_ai_tokens(self):
-        token = issue_workload_token()
-        self.assertIn(".", token)
-        grant = issue_delegation_grant(user_id="user_test", run_id="run_test")
-        self.assertIn(".", grant)
+        env = {"RDA_AI_M2M_SECRET": "m2m-secret-for-tests-only-32byte", "RDA_AI_DELEGATION_SECRET": "delegation-secret-for-tests-32by"}
+        with mock.patch.dict(os.environ, env):
+            token = issue_workload_token()
+            self.assertIn(".", token)
+            grant = issue_delegation_grant(user_id="user_test", run_id="run_test")
+            self.assertIn(".", grant)
+
+    def test_rda_ai_tokens_refuse_to_sign_without_a_configured_secret(self):
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("RDA_AI_M2M_SECRET", None)
+            os.environ.pop("RDA_AI_DELEGATION_SECRET", None)
+            with self.assertRaises(MissingSecretError):
+                issue_workload_token()
+            with self.assertRaises(MissingSecretError):
+                issue_delegation_grant(user_id="user_test", run_id="run_test")
+            # Com o segredo passado explicitamente continua funcionando.
+            self.assertIn(".", issue_workload_token(secret_bytes=b"x" * 32))
 
     def test_curation_endpoints_and_workflow_execution(self):
         cookie, csrf, user_id = self.register_account()
@@ -195,6 +216,48 @@ class CurationWorkflowTests(unittest.TestCase):
         self.assertEqual(exec_res["status"], "awaiting_approval")
         self.assertIsNotNone(exec_res["pending_approval"])
         self.assertEqual(exec_res["pending_approval"]["action_type"], "publish_curation")
+
+        # 8b. Approving with a wrong hash does nothing.
+        pending = exec_res["pending_approval"]
+        status, bad, _ = self.request(f"/api/curations/{cur_id}/execute", "POST", {"approval_id": pending["approval_id"], "approved": True, "payload_hash": "0" * 64}, auth=auth)
+        self.assertEqual(status, 409)
+        self.assertEqual(WRITES, [])
+
+        # 8c. Changing the tracks after the approval invalidates it.
+        tracks = [{"uri": "spotify:track:aaa", "name": "A"}, {"uri": "spotify:track:bbb", "name": "B"}]
+        status, _, _ = self.request(f"/api/curations/{cur_id}", "PUT", {"selected_tracks": tracks}, auth=auth)
+        self.assertEqual(status, 200)
+        status, stale, _ = self.request(f"/api/curations/{cur_id}/execute", "POST", {"approval_id": pending["approval_id"], "approved": True, "payload_hash": pending["payload_hash"]}, auth=auth)
+        self.assertEqual(status, 409)
+        self.assertEqual(WRITES, [])
+
+        # 8d. A fresh approval publishes exactly the approved tracks, once.
+        status, exec_res, _ = self.request(f"/api/curations/{cur_id}/execute", "POST", {}, auth=auth)
+        pending = exec_res["pending_approval"]
+        self.assertEqual(pending["payload"]["uris"], ["spotify:track:aaa", "spotify:track:bbb"])
+        approve = {"approval_id": pending["approval_id"], "approved": True, "payload_hash": pending["payload_hash"]}
+        status, published, _ = self.request(f"/api/curations/{cur_id}/execute", "POST", approve, auth=auth)
+        self.assertEqual(status, 202)
+        self.assertEqual(published["status"], "publishing")
+        job_id = published["job"]["id"]
+        for _ in range(100):
+            status, job, _ = self.request(f"/api/jobs/{job_id}", "GET", auth=auth)
+            if job["status"] not in {"pending", "running"}:
+                break
+            time.sleep(0.05)
+        self.assertEqual(job["status"], "succeeded")
+        self.assertEqual(WRITES, [("create_playlist", {"name": "Cosmos Noturno", "description": "", "tracks": ["spotify:track:aaa", "spotify:track:bbb"]})])
+        status, item, _ = self.request(f"/api/curations/{cur_id}", "GET", auth=auth)
+        self.assertEqual(item["status"], "completed")
+        status, again, _ = self.request(f"/api/curations/{cur_id}/execute", "POST", approve, auth=auth)
+        self.assertEqual(status, 404)
+        self.assertEqual(len(WRITES), 1)
+
+        # 8e. Clients cannot mark a curation as published or pick an unknown arc.
+        status, _, _ = self.request(f"/api/curations/{cur_id}", "PUT", {"status": "completed"}, auth=auth)
+        self.assertEqual(status, 422)
+        status, _, _ = self.request(f"/api/curations/{cur_id}", "PUT", {"dramaturgia": "nao_existe"}, auth=auth)
+        self.assertEqual(status, 422)
 
         # 9. Get curatorial dossier
         status, dossier, _ = self.request(f"/api/curations/{cur_id}/dossier", "GET", auth=auth)

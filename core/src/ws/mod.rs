@@ -151,9 +151,11 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                 let result = if ok {
                     ToolResult::ok(data)
                 } else {
+                    // Mantém `data` no erro: o `rate_limited` leva ali o
+                    // `retry_after_seconds` e a dica para o usuário.
                     ToolResult {
                         ok: false,
-                        data: None,
+                        data: (!data.is_null()).then_some(data),
                         code,
                     }
                 };
@@ -240,25 +242,27 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                         }
                     }
 
-                    // 2. Obtém snapshot anterior para cálculo do diff
+                    // 2. Base do diff: o último estado observado (ou, na primeira
+                    //    vez, o snapshot de undo mais recente).
                     let prev_tracks = state
                         .store
                         .with(|c| {
-                            Ok(crate::store::snapshots::get_latest_snapshot(
-                                c,
-                                &playlist_id,
+                            Ok(crate::store::snapshots::get_observed(c, &playlist_id).or_else(
+                                || crate::store::snapshots::get_latest_snapshot(c, &playlist_id),
                             ))
                         })
                         .ok()
                         .flatten()
                         .unwrap_or_default();
 
-                    // 3. Calcula delta e salva
+                    // 3. Calcula delta e salva. O estado observado NÃO vira
+                    //    snapshot de undo: se virasse, o undo seguinte
+                    //    "restauraria" a playlist já modificada.
                     let delta = crate::tools::server::diff::calculate_diff(&prev_tracks, &uris);
                     state
                         .store
                         .with(|c| {
-                            crate::store::snapshots::save_snapshot(c, &playlist_id, &uris);
+                            crate::store::snapshots::save_observed(c, &playlist_id, &uris, &hash)?;
                             crate::store::snapshots::record_diff(c, &playlist_id, &hash, &delta)?;
                             Ok(())
                         })

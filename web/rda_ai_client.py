@@ -36,14 +36,31 @@ def sign_compact_jwt(payload: Dict[str, Any], secret: bytes) -> str:
     return f"{h_b64}.{p_b64}.{_b64url_encode(sig)}"
 
 
+class MissingSecretError(RuntimeError):
+    """Segredo de assinatura não configurado no ambiente."""
+
+
+def _signing_secret(env_name: str, secret_bytes: Optional[bytes]) -> bytes:
+    """Devolve o segredo de assinatura sem nunca cair num valor padrão.
+
+    Um padrão fixo no código deixaria qualquer pessoa que leia o repositório
+    emitir tokens válidos para o gateway. Sem a variável, a chamada falha.
+    """
+    if secret_bytes:
+        return secret_bytes
+    raw = os.getenv(env_name, "")
+    if not raw:
+        raise MissingSecretError(f"{env_name} não está definido; configure o segredo no ambiente")
+    return raw.encode("utf-8")[:32]
+
+
 def issue_workload_token(
     scopes: Optional[List[str]] = None,
     ttl_seconds: int = 3600,
     secret_bytes: Optional[bytes] = None,
 ) -> str:
     scopes_list = scopes or ["ai:inference:use", "ai:model:read", "ai:usage:read"]
-    raw_secret = os.getenv("RDA_AI_M2M_SECRET", "rda-ai-m2m-default-secret-32bytes!")
-    secret = secret_bytes or raw_secret.encode("utf-8")[:32]
+    secret = _signing_secret("RDA_AI_M2M_SECRET", secret_bytes)
     now = int(time.time())
     payload = {
         "iss": os.getenv("RDA_AI_ISSUER", "https://id.reversodoavesso.com"),
@@ -67,8 +84,7 @@ def issue_delegation_grant(
     secret_bytes: Optional[bytes] = None,
 ) -> str:
     scopes_list = scopes or ["ai:inference:use", "ai:model:read", "ai:usage:read"]
-    raw_secret = os.getenv("RDA_AI_DELEGATION_SECRET", "rda-ai-delegation-secret-32bytes!!")
-    secret = secret_bytes or raw_secret.encode("utf-8")[:32]
+    secret = _signing_secret("RDA_AI_DELEGATION_SECRET", secret_bytes)
     now = int(time.time())
     payload = {
         "iss": "rda:app:euterpe",
@@ -110,9 +126,9 @@ class RdaAiClient:
 
     def list_models(self) -> List[Dict[str, Any]]:
         url = f"{self.gateway_url}/v1/models"
-        headers = self.get_auth_headers()
-        req = urllib.request.Request(url, headers=headers, method="GET")
         try:
+            headers = self.get_auth_headers()
+            req = urllib.request.Request(url, headers=headers, method="GET")
             with OPENER.open(req, timeout=5) as res:
                 body = json.loads(res.read().decode("utf-8"))
                 return body.get("data", [])
@@ -128,7 +144,10 @@ class RdaAiClient:
     def validate_workflow(self, workflow_dict: Dict[str, Any], user_id: str) -> Dict[str, Any]:
         url = f"{self.runtime_url}/v1/workflows/validate"
         run_id = f"val_{int(time.time())}"
-        headers = self.get_auth_headers(user_id=user_id, run_id=run_id)
+        try:
+            headers = self.get_auth_headers(user_id=user_id, run_id=run_id)
+        except MissingSecretError as exc:
+            return {"valid": False, "error": str(exc), "code": "missing_secret"}
         data = json.dumps(workflow_dict, ensure_ascii=False).encode("utf-8")
         req = urllib.request.Request(url, data=data, headers=headers, method="POST")
         try:

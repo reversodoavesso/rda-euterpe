@@ -229,3 +229,33 @@ async fn storage_reports_and_erases_only_with_an_explicit_scope() {
     assert_eq!(ok["scope"], "history");
     assert!(ok["deleted"]["conversations"].is_number());
 }
+
+#[tokio::test]
+async fn provider_test_never_sends_the_saved_key_to_another_address() {
+    use wiremock::{matchers::any, Mock, MockServer, ResponseTemplate};
+    let daemon = spawn().await;
+    euterpe::secrets::set_provider_key_at(&daemon.state.cfg.data_dir, "deepseek", "sk-guardada-123")
+        .expect("grava chave");
+
+    let other = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(401))
+        .mount(&other)
+        .await;
+
+    let _ = daemon
+        .http()
+        .post(format!("{}/providers/test", daemon.base()))
+        .json(&json!({ "provider": "deepseek", "model": "deepseek-flash", "baseUrl": other.uri() }))
+        .send()
+        .await
+        .expect("POST /providers/test");
+
+    for req in other.received_requests().await.unwrap_or_default() {
+        let leaked = req
+            .headers
+            .iter()
+            .any(|(_, v)| v.to_str().unwrap_or("").contains("sk-guardada-123"));
+        assert!(!leaked, "a chave salva vazou para {}", other.uri());
+    }
+}

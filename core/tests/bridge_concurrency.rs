@@ -258,3 +258,42 @@ async fn mcp_style_calls_do_not_go_through_the_chat_queue() {
     // 8 chamadas concorrentes num responder instantâneo: precisa ser rápido.
     assert!(started.elapsed() < std::time::Duration::from_secs(5));
 }
+
+#[tokio::test]
+async fn desktop_write_is_cancelled_when_the_snapshot_fails() {
+    let daemon = spawn().await;
+    let writes = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&writes);
+    let _ext = fake_extension(&daemon, move |name, args| {
+        if name == "get_playlist_tracks" {
+            assert_eq!(args["complete"], true, "snapshot precisa pedir a lista inteira");
+            return error_response("snapshot_unavailable");
+        }
+        seen.fetch_add(1, Ordering::SeqCst);
+        json!({ "ok": true })
+    });
+    wait_for_client(&daemon).await;
+
+    let opts = CallOptions {
+        call_id: "w1".to_string(),
+        session_id: "s".to_string(),
+        locale: "en".to_string(),
+        mutation: MutationPolicy::Allow,
+        snapshot: true,
+        store: Some(&daemon.state.store),
+        sessions_dir: None,
+        timeout_ms: 10_000,
+    };
+    let result = daemon
+        .state
+        .bridge
+        .call_tool(
+            &daemon.state.cfg,
+            "replace_playlist_tracks",
+            json!({ "playlist_id": "p", "uris": ["spotify:track:x"] }),
+            opts,
+        )
+        .await;
+    assert_eq!(result, ToolResult::err("snapshot_unavailable"));
+    assert_eq!(writes.load(Ordering::SeqCst), 0, "nada pode ser escrito sem snapshot");
+}

@@ -46,6 +46,34 @@ from rda_ai_client import RdaAiClient
 STATIC = Path(__file__).parent / "dist"
 READ_TOOLS = {"get_playlists", "get_playlist_tracks", "get_saved_tracks", "get_several_tracks", "search_spotify", "resolve_tracks"}
 WRITE_TOOLS = {"create_playlist", "delete_playlist", "add_tracks", "remove_tracks", "set_playlist_details", "replace_playlist_tracks", "undo_last_mutation"}
+CURATION_STATUSES = {"draft", "awaiting_approval", "completed"}
+
+
+def curation_track_uris(cur):
+    """URIs das faixas selecionadas, na ordem da curadoria."""
+    uris = []
+    for item in cur.get("selected_tracks") or []:
+        if isinstance(item, str):
+            value = item
+        elif isinstance(item, dict):
+            value = item.get("uri") or (item.get("track") or {}).get("uri") or (f"spotify:track:{item['id']}" if item.get("id") else "")
+        else:
+            value = ""
+        if isinstance(value, str) and value.startswith("spotify:track:"):
+            uris.append(value)
+    return uris
+
+
+def publish_payload(cur, tools):
+    """O que a pessoa aprova: título e a lista exata de faixas a publicar."""
+    uris = curation_track_uris(cur)
+    return {
+        "project_id": cur["id"],
+        "title": cur["title"],
+        "tracks_count": len(uris),
+        "uris": uris,
+        "tools": list(tools or []),
+    }
 SETTING_KEYS = {"activeProvider", "activeModel", "curationModel", "profiles", "activeProfile", "roleProfiles", "instructions", "suggestions", "chatHistoryTurns", "maxToolSteps", "mutationPolicy"}
 COOKIE = "euterpe_session"
 SESSION_SECONDS = 7 * 24 * 3600
@@ -421,6 +449,8 @@ class Store:
                 updates.append("description=?")
                 params.append(str(body["description"]).strip()[:500])
             if "dramaturgia" in body:
+                if str(body["dramaturgia"]) not in {d["id"] for d in DRAMATURGIAS}:
+                    raise APIError("invalid_dramaturgia", 422)
                 updates.append("dramaturgia=?")
                 params.append(str(body["dramaturgia"]))
             if "briefing" in body:
@@ -436,13 +466,55 @@ class Store:
                 updates.append("sequencing=?")
                 params.append(json.dumps(body["sequencing"], ensure_ascii=False))
             if "status" in body:
+                # `awaiting_approval` e `completed` só mudam pelo fluxo de
+                # aprovação; o cliente pode, no máximo, voltar para rascunho.
+                if str(body["status"]) != "draft":
+                    raise APIError("invalid_status", 422)
                 updates.append("status=?")
-                params.append(str(body["status"]))
+                params.append("draft")
             updates.append("updated=?")
             params.append(time.time())
             params.extend([curation_id, user_id])
             c.execute(f"UPDATE curations SET {', '.join(updates)} WHERE id=? AND user_id=?", params)
         return self.curation(user_id, curation_id)
+
+    def save_curation_run(self, user_id, curation_id, run_id, workflow_id, status, current_step, result):
+        now = time.time()
+        with self.db() as c:
+            # Uma aprovação nova substitui as anteriores ainda pendentes.
+            c.execute(
+                "UPDATE curation_runs SET status='superseded', updated=? WHERE user_id=? AND curation_id=? AND status='awaiting_approval'",
+                (now, user_id, curation_id),
+            )
+            c.execute(
+                "INSERT INTO curation_runs VALUES (?,?,?,?,?,?,?,?,?)",
+                (run_id, user_id, curation_id, workflow_id, status, current_step, json.dumps(result, ensure_ascii=False), now, now),
+            )
+            c.execute("UPDATE curations SET status=?, updated=? WHERE id=? AND user_id=?", (status if status in CURATION_STATUSES else "draft", now, curation_id, user_id))
+
+    def pending_curation_run(self, user_id, curation_id, approval_id):
+        with self.db() as c:
+            rows = c.execute(
+                "SELECT * FROM curation_runs WHERE user_id=? AND curation_id=? AND status='awaiting_approval' ORDER BY created DESC",
+                (user_id, curation_id),
+            ).fetchall()
+        for row in rows:
+            result = json.loads(row["result"]) if row["result"] else {}
+            if result.get("approval_id") == approval_id:
+                return {**dict(row), "result": result}
+        return None
+
+    def claim_curation_run(self, run_id, status):
+        """Muda o run de `awaiting_approval` para `status` uma única vez."""
+        with self.db() as c:
+            cur = c.execute("UPDATE curation_runs SET status=?, updated=? WHERE id=? AND status='awaiting_approval'", (status, time.time(), run_id))
+            return cur.rowcount == 1
+
+    def finish_curation_run(self, user_id, curation_id, run_id, status, result, curation_status):
+        now = time.time()
+        with self.db() as c:
+            c.execute("UPDATE curation_runs SET status=?, result=?, updated=? WHERE id=?", (status, json.dumps(result, ensure_ascii=False), now, run_id))
+            c.execute("UPDATE curations SET status=?, updated=? WHERE id=? AND user_id=?", (curation_status, now, curation_id, user_id))
 
     def delete_curation(self, user_id, curation_id):
         curation_id = identifier(curation_id)
@@ -749,7 +821,7 @@ class Application:
                 raise APIError("too_many_login_attempts", 429)
             self.login_attempts[address] = old + [now]
 
-    def action(self, user, name, args):
+    def action(self, user, name, args, on_done=None):
         if name not in WRITE_TOOLS:
             raise APIError("unsupported_action")
         job_id = str(uuid.uuid4())
@@ -772,6 +844,11 @@ class Application:
             with self.store.db() as c:
                 c.execute("UPDATE jobs SET status=?,result=? WHERE id=?", (status, json.dumps(data), job_id))
             self.store.activity(user["id"], "mutation", name, status, {"tool": name, "arguments": args, "result": data})
+            if on_done:
+                try:
+                    on_done(status, data)
+                except Exception:
+                    pass
         threading.Thread(target=run, daemon=True).start()
         return {"id": job_id, "status": "pending", "tool": name}
 
@@ -1465,7 +1542,10 @@ class Handler(BaseHTTPRequestHandler):
                         return self.reply(res)
 
                 elif subpath == "execute" and self.command == "POST":
+                    body = self.body() if int(self.headers.get("Content-Length", "0") or 0) > 0 else {}
                     cur = self.app.store.curation(user_id, curation_id)
+                    if body.get("approval_id"):
+                        return self.publish_approved_curation(user, cur, body)
                     wf = cur.get("workflow")
                     if not wf:
                         raise APIError("workflow_not_found", 404)
@@ -1673,7 +1753,7 @@ class Handler(BaseHTTPRequestHandler):
         if not is_valid:
             raise APIError(error_msg or "invalid_workflow_dag", 422)
 
-        run_id = f"run_{curation_project['id'][:8]}_{int(time.time())}"
+        run_id = f"run_{curation_project['id'][:8]}_{int(time.time())}_{uuid.uuid4().hex[:6]}"
         step_map = {s["id"]: s for s in steps}
         step_results = {}
         paused_for_approval = None
@@ -1687,12 +1767,7 @@ class Handler(BaseHTTPRequestHandler):
                 allowed_tools = step.get("allowed_tools", [])
 
                 if requires_approval or kind == "approval_gate":
-                    payload = {
-                        "project_id": curation_project["id"],
-                        "title": curation_project["title"],
-                        "tracks_count": len(curation_project.get("selected_tracks", [])),
-                        "tools": allowed_tools,
-                    }
+                    payload = publish_payload(curation_project, allowed_tools)
                     payload_hash = compute_approval_hash(user["id"], "euterpe", "publish_curation", payload)
                     paused_for_approval = {
                         "step_id": sid,
@@ -1706,6 +1781,10 @@ class Handler(BaseHTTPRequestHandler):
 
                 if kind in {"research", "selection"} and allowed_tools:
                     tool_name = allowed_tools[0].replace("spotify_", "")
+                    if tool_name not in READ_TOOLS:
+                        # Etapas de pesquisa só leem; escrita passa pela aprovação.
+                        step_results[sid] = {"status": "skipped", "tool": tool_name, "summary": f"Ferramenta {tool_name} não é permitida nesta etapa"}
+                        continue
                     args = {}
                     if tool_name == "get_saved_tracks":
                         args = {"limit": 20}
@@ -1720,6 +1799,18 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     step_results[sid] = {"status": "completed", "summary": f"Etapa {step.get('label')} concluída ({role_fn})"}
 
+        if paused_for_approval:
+            # Guarda a aprovação pendente: o botão "Aprovar e Publicar" só
+            # publica o que foi aprovado aqui, uma única vez.
+            self.app.store.save_curation_run(
+                user["id"],
+                curation_project["id"],
+                run_id,
+                str(workflow.get("workflow_id") or ""),
+                "awaiting_approval",
+                paused_for_approval["step_id"],
+                paused_for_approval,
+            )
         self.app.store.activity(
             user["id"],
             "workflow_run",
@@ -1734,6 +1825,43 @@ class Handler(BaseHTTPRequestHandler):
             "pending_approval": paused_for_approval,
             "topological_order": order,
         })
+
+    def publish_approved_curation(self, user, cur, body):
+        approval_id = str(body.get("approval_id") or "")
+        run = self.app.store.pending_curation_run(user["id"], cur["id"], approval_id)
+        if not run:
+            raise APIError("approval_not_found", 404)
+        pending = run["result"]
+        if body.get("approved") is not True:
+            if self.app.store.claim_curation_run(run["id"], "rejected"):
+                self.app.store.finish_curation_run(user["id"], cur["id"], run["id"], "rejected", pending, "draft")
+            return self.reply({"status": "rejected", "run_id": run["id"]})
+        if not hmac.compare_digest(str(body.get("payload_hash") or ""), str(pending.get("payload_hash") or "")):
+            raise APIError("approval_hash_mismatch", 409)
+        current = publish_payload(cur, (pending.get("payload") or {}).get("tools"))
+        if compute_approval_hash(user["id"], "euterpe", "publish_curation", current) != pending["payload_hash"]:
+            # A curadoria mudou depois da aprovação: precisa aprovar de novo.
+            if self.app.store.claim_curation_run(run["id"], "stale"):
+                self.app.store.finish_curation_run(user["id"], cur["id"], run["id"], "stale", pending, "draft")
+            raise APIError("curation_changed_since_approval", 409)
+        if not current["uris"]:
+            raise APIError("no_tracks_to_publish", 422)
+        if not self.app.store.claim_curation_run(run["id"], "publishing"):
+            raise APIError("approval_already_used", 409)
+        args = {"name": cur["title"], "description": str(cur.get("description") or "")[:300], "tracks": current["uris"]}
+        store, user_id, curation_id, run_id = self.app.store, user["id"], cur["id"], run["id"]
+
+        def done(status, data):
+            ok = status == "succeeded"
+            store.finish_curation_run(user_id, curation_id, run_id, "completed" if ok else "failed", {**pending, "publish_result": data}, "completed" if ok else "draft")
+
+        try:
+            job = self.app.action(user, "create_playlist", args, on_done=done)
+        except APIError:
+            # Nada foi enviado ao Spotify: a aprovação continua valendo.
+            store.finish_curation_run(user_id, curation_id, run_id, "awaiting_approval", pending, "awaiting_approval")
+            raise
+        return self.reply({"status": "publishing", "run_id": run_id, "job": job, "arguments": args}, 202)
 
     def build_curatorial_dossier(self, cur):
         model_id = cur.get("editorial_model", "escuta-e-imagem-v2")

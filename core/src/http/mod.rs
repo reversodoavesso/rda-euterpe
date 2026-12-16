@@ -3,6 +3,7 @@
 pub mod bridge_config;
 pub mod chat_sse;
 pub mod health;
+pub mod origin_guard;
 pub mod probe;
 pub mod proposals;
 pub mod providers;
@@ -14,7 +15,7 @@ pub mod workbench;
 
 use axum::routing::{delete, get, post, put};
 use axum::Router;
-use tower_http::cors::{Any, CorsLayer};
+use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 use tower_http::trace::TraceLayer;
 
 use crate::AppState;
@@ -26,8 +27,13 @@ pub fn router(state: AppState) -> Router {
         // inclui segredos e controle da conta; não libera CORS para sites.
         CorsLayer::new()
     } else {
+        // Só o renderer do Spotify, páginas em loopback e as origens extras
+        // de EUTERPE_ALLOWED_ORIGINS. Qualquer outro site é recusado também
+        // pelo `origin_guard` antes de chegar às rotas.
         CorsLayer::new()
-            .allow_origin(Any)
+            .allow_origin(AllowOrigin::predicate(|origin, _| {
+                origin_guard::cors_predicate(origin)
+            }))
             .allow_methods(Any)
             .allow_headers(Any)
     };
@@ -79,6 +85,10 @@ pub fn router(state: AppState) -> Router {
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             proposals::headless_auth,
+        ))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            origin_guard::origin_guard,
         ))
         .layer(TraceLayer::new_for_http())
         .layer(cors)

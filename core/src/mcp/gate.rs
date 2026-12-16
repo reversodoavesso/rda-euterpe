@@ -41,7 +41,7 @@ pub fn annotate(result: ToolResult, store: &Store, args: &Value, tool: &str) -> 
     };
     data["snapshot_id"] = json!(snapshot_id);
     data["undo_hint"] = json!("spotify_undo_last_mutation");
-    if tool == "create_playlist" || tool == "delete_playlist" {
+    if matches!(tool, "create_playlist" | "delete_playlist" | "restore_library") {
         data["undo_hint"] = json!(null);
         data["undo_note"] = json!(format!("{tool} não é reversível por snapshot"));
     }

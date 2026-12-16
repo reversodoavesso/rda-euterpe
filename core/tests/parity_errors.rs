@@ -170,6 +170,25 @@ async fn rate_limited_code_is_passed_through_unchanged() {
 }
 
 #[tokio::test]
+async fn rate_limited_keeps_the_retry_after_data() {
+    let daemon = spawn().await;
+    let _ext = fake_extension(&daemon, |_name, _args| {
+        error_response_with_data(
+            "rate_limited",
+            json!({ "retry_after_seconds": 42, "hint": "aguarde" }),
+        )
+    });
+    wait_for_client(&daemon).await;
+    let result = daemon
+        .state
+        .bridge
+        .raw_call(&daemon.state.cfg, "r-2", "get_top_tracks", json!({}), None)
+        .await;
+    assert!(result.is_rate_limited());
+    assert_eq!(result.data.unwrap()["retry_after_seconds"], 42);
+}
+
+#[tokio::test]
 async fn client_offline_is_immediate_and_is_a_new_code() {
     let daemon = spawn().await;
     let started = std::time::Instant::now();

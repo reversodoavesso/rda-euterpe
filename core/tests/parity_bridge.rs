@@ -332,3 +332,57 @@ async fn proposal_flow_approves_and_executes() {
         .unwrap();
     assert_eq!(snapshot, Some(vec!["spotify:track:a".to_string()]));
 }
+
+#[tokio::test]
+async fn observed_change_does_not_replace_the_undo_snapshot() {
+    use euterpe::store::snapshots;
+    let daemon = spawn().await;
+    // Estado antes de uma escrita do Euterpe (o que o undo deve restaurar).
+    daemon
+        .state
+        .store
+        .with(|c| {
+            snapshots::save_snapshot(c, "p", &["spotify:track:a".into(), "spotify:track:b".into()]);
+            Ok(())
+        })
+        .unwrap();
+
+    let mut ws = connect_extension(&daemon).await;
+    let _ = recv_until(&mut ws, "hello.ok").await;
+    send(
+        &mut ws,
+        json!({
+            "type": "event.playlist_modified",
+            "playlistId": "p",
+            "hash": "h-depois",
+            "uris": ["spotify:track:c"]
+        }),
+    )
+    .await;
+
+    // Espera o observador gravar o diff.
+    let mut observed = None;
+    for _ in 0..50 {
+        observed = daemon
+            .state
+            .store
+            .with(|c| Ok(snapshots::get_observed(c, "p")))
+            .unwrap();
+        if observed.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(observed, Some(vec!["spotify:track:c".to_string()]));
+
+    let undo = daemon
+        .state
+        .store
+        .with(|c| Ok(snapshots::get_latest_snapshot(c, "p")))
+        .unwrap();
+    assert_eq!(
+        undo,
+        Some(vec!["spotify:track:a".to_string(), "spotify:track:b".to_string()]),
+        "o undo precisa restaurar o estado anterior à escrita, não o observado"
+    );
+}

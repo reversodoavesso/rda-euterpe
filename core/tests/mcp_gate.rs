@@ -329,3 +329,31 @@ async fn undo_last_mutation_is_exposed_and_uses_the_snapshot() {
         .unwrap();
     assert_eq!(after, None);
 }
+
+#[tokio::test]
+async fn deny_also_blocks_restore_library() {
+    let daemon = spawn().await;
+    let _ext = approving_extension(&daemon);
+    wait_for_client(&daemon).await;
+    daemon
+        .state
+        .settings
+        .put(
+            &daemon.state.store,
+            euterpe::store::settings::KEY_MUTATION_POLICY,
+            "deny",
+        )
+        .unwrap();
+
+    let result = mcp_call(
+        &daemon.state,
+        "spotify_restore_library",
+        json!({ "backup_id": "snapshot-1" }),
+    )
+    .await;
+    assert_eq!(result["isError"], true);
+    assert!(result["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("mutation_denied"));
+}
