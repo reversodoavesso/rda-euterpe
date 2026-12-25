@@ -100,8 +100,8 @@ pub const STRINGS: &[(&str, &str, &str)] = &[
     ),
     (
         "proposal.replaceTracks",
-        "Replace all tracks in the playlist ({count} tracks)",
-        "Substituir todas as faixas da playlist ({count} faixas)",
+        "Update the playlist to {count} tracks (only what changed)",
+        "Atualizar a playlist para {count} faixas (só o que mudou)",
     ),
     ("proposal.setCover", "Change the playlist cover", "Alterar a capa da playlist"),
     ("proposal.execute", "Run {name}", "Executar {name}"),

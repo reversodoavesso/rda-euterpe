@@ -79,7 +79,7 @@ export const clientTools: ToolDef[] = [
   ),
   def(
     "replace_playlist_tracks",
-    "Replaces ALL tracks of a playlist with the given list (used for undo and hygiene). Mutation confirmed by the user.",
+    "Makes a playlist match the given list exactly, in order. Only the differences are written: surplus tracks are removed, misplaced ones are moved and new ones are added. Use it to reorder or edit. Mutation confirmed by the user.",
     {
       playlist_id: { type: "string" },
       uris: { type: "array", items: { type: "string" } },

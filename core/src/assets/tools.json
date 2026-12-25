@@ -121,7 +121,7 @@
       "side": "client"
     },
     {
-      "description": "Replaces ALL tracks of a playlist with the given list (used for undo and hygiene). Mutation confirmed by the user.",
+      "description": "Makes a playlist match the given list exactly, in order. Only the differences are written: surplus tracks are removed, misplaced ones are moved and new ones are added. Use it to reorder or edit. Mutation confirmed by the user.",
       "name": "replace_playlist_tracks",
       "parameters": {
         "properties": {

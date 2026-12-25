@@ -90,18 +90,38 @@ func TestRejectTruncatedOrIncompleteRead(t *testing.T) {
 		}
 	}
 }
-func TestReplaceIsOneChangeAndPreservesDuplicates(t *testing.T) {
+func TestReplaceSendsOnlyTheDifferencesInOneChange(t *testing.T) {
 	f := &fake{pages: []*pb.SelectedListContent{page("r", false, a, b)}}
 	_, err := (&backend{sp: f}).execute(context.Background(), "replace_playlist_tracks", arguments{PlaylistID: pid, URIs: []string{b, a, a}})
 	if err != nil || len(f.writes) != 1 {
 		t.Fatal("replace not atomic", err)
 	}
 	ops := f.writes[0].Deltas[0].Ops
-	if len(ops) != 2 || ops[0].Rem.GetLength() != 2 || len(ops[1].Add.Items) != 3 || ops[1].Add.Items[2].GetUri() != a {
-		t.Fatal("replace lost order/duplicates")
+	// [a b] -> [b a a]: one move and one added duplicate, nothing removed.
+	if len(ops) != 2 || ops[0].Mov.GetFromIndex() != 1 || ops[0].Mov.GetLength() != 1 || ops[0].Mov.GetToIndex() != 0 || len(ops[1].Add.Items) != 1 || ops[1].Add.Items[0].GetUri() != a {
+		t.Fatal("replace is not a minimal diff", ops)
 	}
 	if !bytes.Equal(f.writes[0].BaseRevision, []byte("r")) {
 		t.Fatal("revision not used")
+	}
+}
+
+func TestReplaceWithSameListWritesNothing(t *testing.T) {
+	f := &fake{pages: []*pb.SelectedListContent{page("r", false, a, b)}}
+	_, err := (&backend{sp: f}).execute(context.Background(), "replace_playlist_tracks", arguments{PlaylistID: pid, URIs: []string{a, b}})
+	if err != nil || len(f.writes) != 0 {
+		t.Fatal("unchanged playlist was written", err)
+	}
+}
+func TestReplaceInsertsNewTrackAtItsPosition(t *testing.T) {
+	f := &fake{pages: []*pb.SelectedListContent{page("r", false, a, a)}}
+	_, err := (&backend{sp: f}).execute(context.Background(), "replace_playlist_tracks", arguments{PlaylistID: pid, URIs: []string{a, b, a}})
+	if err != nil || len(f.writes) != 1 {
+		t.Fatal(err)
+	}
+	ops := f.writes[0].Deltas[0].Ops
+	if len(ops) != 1 || ops[0].Add == nil || ops[0].Add.FromIndex == nil || ops[0].Add.GetFromIndex() != 1 || ops[0].Add.GetAddLast() {
+		t.Fatal("insert position lost", ops)
 	}
 }
 

@@ -107,8 +107,8 @@ export const AGENT_STRINGS: Dict = {
   "proposal.removeTracks": { en: "Remove {count} tracks from the playlist", "pt-br": "Remover {count} faixas da playlist" },
   "proposal.setDetails": { en: "Update playlist name/description", "pt-br": "Atualizar nome/descrição da playlist" },
   "proposal.replaceTracks": {
-    en: "Replace all tracks in the playlist ({count} tracks)",
-    "pt-br": "Substituir todas as faixas da playlist ({count} faixas)",
+    en: "Update the playlist to {count} tracks (only what changed)",
+    "pt-br": "Atualizar a playlist para {count} faixas (só o que mudou)",
   },
   "proposal.setCover": { en: "Change the playlist cover", "pt-br": "Alterar a capa da playlist" },
   "proposal.execute": { en: "Run {name}", "pt-br": "Executar {name}" },

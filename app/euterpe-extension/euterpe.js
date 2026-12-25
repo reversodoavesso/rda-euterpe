@@ -19,6 +19,8 @@
     // Snapshot para desfazer e observador de mudanças precisam da playlist
     // inteira: uma lista cortada em 300 faixas apagaria o resto no undo.
     const MAX_SNAPSHOT_TRACKS = 10000;
+    // Abaixo dos 30 s que o daemon espera por uma tool.
+    const TRACK_WRITE_BUDGET_MS = 24000;
     const MAX_SAVED_TRACKS = 200;
     const MAX_LIBRARY_ITEMS = 200;
     const PAGE_SIZE = 50;
@@ -310,6 +312,116 @@
       return [...new Set(list || [])];
     }
 
+    // Menor conjunto de edições que leva `current` a `target` (listas de URIs):
+    // tira só o que sobra, move só o que está fora do lugar, adiciona só o que
+    // falta. O resto não é tocado e mantém a data de inclusão. Aplicar na ordem
+    // removes -> moves -> adds. O sidecar tem o mesmo algoritmo (playlist_diff.go).
+    //
+    // `wholeUri`: a Web API remove todas as ocorrências de uma URI de uma vez,
+    // então uma faixa repetida que perde cópias sai inteira e volta.
+    function planPlaylistDiff(current, target, { wholeUri = false } = {}) {
+      const positions = new Map();
+      current.forEach((uri, i) => {
+        if (!positions.has(uri)) positions.set(uri, []);
+        positions.get(uri).push(i);
+      });
+      if (wholeUri) {
+        const wanted = new Map();
+        for (const uri of target) wanted.set(uri, (wanted.get(uri) || 0) + 1);
+        for (const [uri, list] of positions) if (list.length > (wanted.get(uri) || 0)) positions.delete(uri);
+      }
+
+      // Maior subsequência comum (Hunt–Szymanski): estas faixas ficam paradas.
+      // O limite de 50 evita explosão quando a mesma faixa se repete centenas de vezes.
+      const matches = [];
+      const tails = [];
+      target.forEach((uri, t) => {
+        const candidates = (positions.get(uri) || []).slice(0, 50);
+        for (let k = candidates.length - 1; k >= 0; k--) {
+          const cur = candidates[k];
+          let lo = 0;
+          let hi = tails.length;
+          while (lo < hi) {
+            const mid = (lo + hi) >> 1;
+            if (matches[tails[mid]].cur >= cur) hi = mid;
+            else lo = mid + 1;
+          }
+          matches.push({ cur, t, prev: lo > 0 ? tails[lo - 1] : -1 });
+          tails[lo] = matches.length - 1;
+        }
+      });
+      const source = new Array(target.length).fill(-1);
+      const fixed = new Set();
+      const kept = new Set();
+      for (let m = tails.length ? tails[tails.length - 1] : -1; m >= 0; m = matches[m].prev) {
+        source[matches[m].t] = matches[m].cur;
+        fixed.add(matches[m].cur);
+        kept.add(matches[m].cur);
+      }
+
+      // Ocorrências que sobraram da mesma faixa são reaproveitadas movendo.
+      let moved = 0;
+      target.forEach((uri, t) => {
+        if (source[t] >= 0) return;
+        const list = positions.get(uri) || [];
+        while (list.length && kept.has(list[0])) list.shift();
+        if (!list.length) return;
+        source[t] = list.shift();
+        kept.add(source[t]);
+        moved++;
+      });
+
+      const removes = [];
+      const work = [];
+      current.forEach((_, i) => (kept.has(i) ? work : removes).push(i));
+
+      const order = source.filter((i) => i >= 0);
+      const moves = [];
+      for (let i = 0; i < order.length; ) {
+        if (fixed.has(order[i])) {
+          i++;
+          continue;
+        }
+        const to = i > 0 ? work.indexOf(order[i - 1]) + 1 : 0;
+        const from = work.indexOf(order[i]);
+        let length = 1;
+        while (i + length < order.length && !fixed.has(order[i + length]) && work[from + length] === order[i + length]) length++;
+        // `to` é a posição antes de tirar o bloco (igual ao insert_before da Web API).
+        if (to !== from && to !== from + length) {
+          moves.push({
+            from,
+            length,
+            to,
+            items: work.slice(from, from + length),
+            after: i > 0 ? order[i - 1] : null,
+            before: work[0],
+          });
+          const block = work.splice(from, length);
+          work.splice(to > from ? to - length : to, 0, ...block);
+        }
+        i += length;
+      }
+
+      // `before`: próxima faixa mantida depois do bloco novo (null = fim).
+      const adds = [];
+      let added = 0;
+      let next = null;
+      for (let t = target.length - 1; t >= 0; t--) {
+        if (source[t] >= 0) {
+          next = source[t];
+          continue;
+        }
+        added++;
+        if (adds.length && adds[0].at === t + 1) {
+          adds[0].at = t;
+          adds[0].uris.unshift(target[t]);
+        } else {
+          adds.unshift({ at: t, uris: [target[t]], before: next });
+        }
+      }
+      return { removes, moves, adds, removed: removes.length, moved, added };
+    }
+
     async function poolMap(items, concurrency, fn) {
       if (!Array.isArray(items) || !items.length) return [];
       const results = new Array(items.length);
@@ -456,9 +568,11 @@
             let offset = 0;
             // Lê a playlist inteira: substituir ou remover com uma lista
             // cortada deixaria faixas antigas para trás.
-            while (offset < MAX_SNAPSHOT_TRACKS) {
+            while (offset <= MAX_SNAPSHOT_TRACKS) {
               const res = await PlaylistAPI.getContents(uri, { offset, limit: MAX_PAGE_SIZE });
-              const page = res && Array.isArray(res.items) ? res.items : [];
+              // Formato inesperado não é "playlist vazia": o diff adicionaria tudo de novo.
+              if (!res || !Array.isArray(res.items)) throw new Error("unexpected_getContents_shape");
+              const page = res.items;
               items.push(...page);
               if (page.length < MAX_PAGE_SIZE) break;
               offset += MAX_PAGE_SIZE;
@@ -1896,44 +2010,108 @@
           }
 
           case "replace_playlist_tracks": {
-            const uris = dedupe(args.uris);
-            // No atomic replace internally: drop every current uid, then add.
+            // Aplica só a diferença entre a playlist atual e a lista pedida.
+            // Repetidas são mantidas: o desfazer precisa restaurar a lista exata.
+            const uris = (args.uris || []).slice();
+            const deadline = Date.now() + TRACK_WRITE_BUDGET_MS;
+            const done = { removed: 0, moved: 0, added: 0 };
+            // Executa as etapas em ordem; para antes do timeout do daemon.
+            const runSteps = async (steps) => {
+              for (const step of steps) {
+                if (Date.now() >= deadline) throw new Error("time_budget");
+                await step.run();
+                done[step.kind] += step.count;
+              }
+            };
+            const partial = (err) => ({
+              ok: false,
+              code: "partial_replace",
+              data: {
+                ...done,
+                total: uris.length,
+                cause: err && err.code === 429 ? "rate_limited" : String(err?.message || err),
+                hint: "Call again with the same list to apply only what is left.",
+              },
+            });
+            const started = () => done.removed + done.moved + done.added > 0;
+
+            // Tier 1 (PlaylistAPI): cada linha tem um uid, então dá para mexer só nela.
             const contents = await Access.platform.playlistContents(args.playlist_id);
-            const rm = platformApi("PlaylistAPI", "remove");
-            const addApi = platformApi("PlaylistAPI", "add");
-            if (contents && rm && addApi) {
-              const targets = contents
-                .map((it) => ({ uri: it.uri || (it.track && it.track.uri), uid: it.uid }))
-                .filter((t) => t.uri && t.uid);
-              for (const part of chunk(targets, 100)) {
-                await rm.remove(playlistUri(args.playlist_id), part);
+            if (contents && contents.length > MAX_SNAPSHOT_TRACKS) throw new Error("playlist_too_large");
+            const rows = (contents || []).map((it) => ({ uri: it.uri || (it.track && it.track.uri), uid: it.uid }));
+            if (contents && rows.every((r) => r.uri && r.uid)) {
+              const plan = planPlaylistDiff(rows.map((r) => r.uri), uris);
+              const plUri = playlistUri(args.playlist_id);
+              const removeApi = platformApi("PlaylistAPI", "remove");
+              const moveApi = platformApi("PlaylistAPI", "move");
+              const addApi = platformApi("PlaylistAPI", "add");
+              const uidOf = (i) => ({ uid: rows[i].uid });
+              if ((removeApi || !plan.removes.length) && (moveApi || !plan.moves.length) && (addApi || !plan.adds.length)) {
+                const steps = [
+                  ...chunk(plan.removes, 100).map((part) => ({
+                    kind: "removed",
+                    count: part.length,
+                    run: () => removeApi.remove(plUri, part.map((i) => rows[i])),
+                  })),
+                  ...plan.moves.map((m) => ({
+                    kind: "moved",
+                    count: m.length,
+                    run: () => moveApi.move(plUri, m.items.map(uidOf), m.after === null ? { before: uidOf(m.before) } : { after: uidOf(m.after) }),
+                  })),
+                  ...plan.adds.flatMap((a) =>
+                    chunk(a.uris, 100).map((part) => ({
+                      kind: "added",
+                      count: part.length,
+                      run: () => addApi.add(plUri, part, a.before === null ? { after: "end" } : { before: uidOf(a.before) }),
+                    }))
+                  ),
+                ];
+                try {
+                  await runSteps(steps);
+                  data = { replaced: uris.length, ...done };
+                  break;
+                } catch (err) {
+                  if (started()) return partial(err);
+                  // Nada foi escrito: a Web API relê a playlist e tenta.
+                  dbg("[tier] PlaylistAPI diff failed: " + (err?.message || err));
+                }
               }
-              for (const part of chunk(uris, 100)) {
-                await addApi.add(playlistUri(args.playlist_id), part, { after: "end" });
-              }
-              data = { replaced: uris.length };
-              break;
             }
-            // Web API: o PUT aceita no máximo 100 faixas. Substitui com as
-            // primeiras 100 e acrescenta o resto em blocos de 100, na ordem.
-            const parts = chunk(uris, 100);
+
+            // Tier 3 (Web API): mesmas etapas, por posição.
             const tracksUrl = `${API}/playlists/${idOf(args.playlist_id)}/tracks`;
-            await api(tracksUrl, { method: "PUT", body: { uris: parts[0] || [] } });
-            let written = (parts[0] || []).length;
+            const current = (
+              await paginate(`/playlists/${idOf(args.playlist_id)}/tracks`, MAX_PAGE_SIZE, MAX_SNAPSHOT_TRACKS + 1)
+            ).map((it) => mapTrack(it).uri);
+            if (current.length > MAX_SNAPSHOT_TRACKS) throw new Error("playlist_too_large");
+            if (current.some((uri) => !uri)) throw new Error("playlist_unreadable");
+            const plan = planPlaylistDiff(current, uris, { wholeUri: true });
+            const steps = [
+              ...chunk(dedupe(plan.removes.map((i) => current[i])), 100).map((part) => ({
+                kind: "removed",
+                count: plan.removes.filter((i) => part.includes(current[i])).length,
+                run: () => api(tracksUrl, { method: "DELETE", body: { tracks: part.map((uri) => ({ uri })) } }),
+              })),
+              ...plan.moves.map((m) => ({
+                kind: "moved",
+                count: m.length,
+                run: () => api(tracksUrl, { method: "PUT", body: { range_start: m.from, range_length: m.length, insert_before: m.to } }),
+              })),
+              ...plan.adds.flatMap((a) =>
+                chunk(a.uris, 100).map((part, n) => ({
+                  kind: "added",
+                  count: part.length,
+                  run: () => api(tracksUrl, { method: "POST", body: { uris: part, position: a.at + n * 100 } }),
+                }))
+              ),
+            ];
             try {
-              for (const part of parts.slice(1)) {
-                await api(tracksUrl, { method: "POST", body: { uris: part } });
-                written += part.length;
-              }
+              await runSteps(steps);
             } catch (err) {
-              // O PUT já trocou a playlist: avisa que ela ficou pela metade.
-              return {
-                ok: false,
-                code: "partial_replace",
-                data: { written, total: uris.length, cause: err && err.code === 429 ? "rate_limited" : String(err?.message || err) },
-              };
+              if (!started()) throw err;
+              return partial(err);
             }
-            data = { replaced: uris.length };
+            data = { replaced: uris.length, ...done };
             break;
           }
 
