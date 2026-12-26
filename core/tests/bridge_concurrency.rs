@@ -266,7 +266,10 @@ async fn desktop_write_is_cancelled_when_the_snapshot_fails() {
     let seen = Arc::clone(&writes);
     let _ext = fake_extension(&daemon, move |name, args| {
         if name == "get_playlist_tracks" {
-            assert_eq!(args["complete"], true, "snapshot precisa pedir a lista inteira");
+            assert_eq!(
+                args["complete"], true,
+                "snapshot precisa pedir a lista inteira"
+            );
             return error_response("snapshot_unavailable");
         }
         seen.fetch_add(1, Ordering::SeqCst);
@@ -295,7 +298,11 @@ async fn desktop_write_is_cancelled_when_the_snapshot_fails() {
         )
         .await;
     assert_eq!(result, ToolResult::err("snapshot_unavailable"));
-    assert_eq!(writes.load(Ordering::SeqCst), 0, "nada pode ser escrito sem snapshot");
+    assert_eq!(
+        writes.load(Ordering::SeqCst),
+        0,
+        "nada pode ser escrito sem snapshot"
+    );
 }
 
 #[tokio::test]
@@ -332,6 +339,9 @@ async fn desktop_rename_still_works_when_the_snapshot_fails() {
             opts,
         )
         .await;
-    assert!(result.ok, "renomear não depende do snapshot de faixas: {result:?}");
+    assert!(
+        result.ok,
+        "renomear não depende do snapshot de faixas: {result:?}"
+    );
     assert_eq!(writes.load(Ordering::SeqCst), 1);
 }

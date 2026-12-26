@@ -12,7 +12,9 @@ pub fn uris(dataset: &Dataset) -> anyhow::Result<Vec<String>> {
     );
     let values: Vec<String> = dataset.rows.iter().map(|r| uri(r).to_string()).collect();
     anyhow::ensure!(
-        values.iter().all(|u| u.starts_with("spotify:") && u.len()>8 && u.len()<=2048),
+        values
+            .iter()
+            .all(|u| u.starts_with("spotify:") && u.len() > 8 && u.len() <= 2048),
         "invalid_track_reference"
     );
     Ok(values)
@@ -313,7 +315,7 @@ pub fn build_selection(store: &Store, session: &str, args: &Value) -> anyhow::Re
             "analysis_incomplete_or_wrong_dataset"
         );
         {
-            for row in jobs::analysis_scores(store,session,analysis)? {
+            for row in jobs::analysis_scores(store, session, analysis)? {
                 if let (Some(p), Some(score)) = (row["position"].as_u64(), row["score"].as_f64()) {
                     scores.insert(p as usize, score);
                 }

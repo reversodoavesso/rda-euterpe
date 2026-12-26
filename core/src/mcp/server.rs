@@ -72,11 +72,18 @@ pub async fn call_tool(state: &AppState, params: &Value) -> Result<Value, Error>
     } else {
         crate::config::MutationPolicy::Allow
     };
-    if mutating && params["_requireConfirmation"] == true && policy == crate::config::MutationPolicy::Allow {
+    if mutating
+        && params["_requireConfirmation"] == true
+        && policy == crate::config::MutationPolicy::Allow
+    {
         policy = crate::config::MutationPolicy::Confirm;
     }
 
-    if !state.bridge.has_backend() && !crate::tools::workbench::definitions().iter().any(|t|t.name==def.name) {
+    if !state.bridge.has_backend()
+        && !crate::tools::workbench::definitions()
+            .iter()
+            .any(|t| t.name == def.name)
+    {
         return Ok(error_content("client_offline".to_string(), None));
     }
 
@@ -93,7 +100,7 @@ pub async fn call_tool(state: &AppState, params: &Value) -> Result<Value, Error>
             .await
     };
 
-    let result = if mutating && def.name!="selection_apply" {
+    let result = if mutating && def.name != "selection_apply" {
         gate::annotate(result, &state.store, &args, &def.name)
     } else {
         result

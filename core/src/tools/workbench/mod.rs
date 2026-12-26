@@ -215,14 +215,14 @@ pub async fn run(
     let result: anyhow::Result<Value> = match name {
         "playlist_inspect" => data::inspect(ctx, arg(args, "playlist_id")).await,
         "playlist_dataset_create" => jobs::create_dataset(ctx, args).await,
-        "playlist_workflow_start" => jobs::create_workflow(ctx,args).await,
+        "playlist_workflow_start" => jobs::create_workflow(ctx, args).await,
         "dataset_page" => data::page(store, &ctx.session_id, args),
         "dataset_query" => data::query(store, &ctx.session_id, args),
         "selection_build" => data::build_selection(store, &ctx.session_id, args),
         "selection_preview" => {
             data::selection_preview(store, &ctx.session_id, arg(args, "selection_id"))
         }
-        "selection_review" => jobs::create_review(ctx,args).await,
+        "selection_review" => jobs::create_review(ctx, args).await,
         "selection_apply" => jobs::create_apply(ctx, args).await,
         "analysis_start" => jobs::create_analysis(ctx, args).await,
         "operation_status" => jobs::wait_status(ctx, args).await,

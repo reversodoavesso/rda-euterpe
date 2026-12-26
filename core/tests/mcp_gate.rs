@@ -83,7 +83,8 @@ async fn remote_confirmation_cannot_be_bypassed_by_an_allow_setting() {
     let daemon = spawn_with(|c| {
         c.headless_url = "http://127.0.0.1:1".into();
         c.mutation_policy = euterpe::config::MutationPolicy::Allow;
-    }).await;
+    })
+    .await;
     let state = daemon.state.clone();
     let call = tokio::spawn(async move {
         server::dispatch(&state, "tools/call", &json!({
@@ -98,11 +99,19 @@ async fn remote_confirmation_cannot_be_bypassed_by_an_allow_setting() {
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
-    }).await.expect("remote write must wait for approval");
-    daemon.state.bridge.resolve_proposal(proposal["proposalId"].as_str().unwrap(), euterpe::protocol::Decision::Reject);
+    })
+    .await
+    .expect("remote write must wait for approval");
+    daemon.state.bridge.resolve_proposal(
+        proposal["proposalId"].as_str().unwrap(),
+        euterpe::protocol::Decision::Reject,
+    );
     let result = call.await.unwrap();
     assert_eq!(result["isError"], true);
-    assert!(result["content"][0]["text"].as_str().unwrap().contains("user_rejected"));
+    assert!(result["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("user_rejected"));
 }
 
 #[tokio::test]

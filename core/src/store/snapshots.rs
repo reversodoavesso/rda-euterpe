@@ -178,7 +178,10 @@ mod tests {
             .with(|c| Ok((get_latest_snapshot(c, "p"), get_observed(c, "p"))))
             .unwrap();
         assert_eq!(undo, Some(vec!["antes".to_string()]));
-        assert_eq!(observed, Some(vec!["depois".to_string(), "mais".to_string()]));
+        assert_eq!(
+            observed,
+            Some(vec!["depois".to_string(), "mais".to_string()])
+        );
     }
 
     #[test]

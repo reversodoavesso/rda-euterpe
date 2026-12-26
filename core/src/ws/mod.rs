@@ -247,9 +247,16 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                     let prev_tracks = state
                         .store
                         .with(|c| {
-                            Ok(crate::store::snapshots::get_observed(c, &playlist_id).or_else(
-                                || crate::store::snapshots::get_latest_snapshot(c, &playlist_id),
-                            ))
+                            Ok(
+                                crate::store::snapshots::get_observed(c, &playlist_id).or_else(
+                                    || {
+                                        crate::store::snapshots::get_latest_snapshot(
+                                            c,
+                                            &playlist_id,
+                                        )
+                                    },
+                                ),
+                            )
                         })
                         .ok()
                         .flatten()

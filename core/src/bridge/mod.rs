@@ -290,23 +290,47 @@ impl Bridge {
                     // O snapshot vai por um id derivado do id original, como no Node
                     // (`snap_<id>`), e **não** dispara outro gate (é um get_*).
                     let snap_id = format!("snap_{call_id}");
-                    let guarded=self.is_headless()&&args.get("expected_revision").and_then(serde_json::Value::as_str).is_some_and(|s|!s.is_empty());
+                    let guarded = self.is_headless()
+                        && args
+                            .get("expected_revision")
+                            .and_then(serde_json::Value::as_str)
+                            .is_some_and(|s| !s.is_empty());
                     // `complete`: a extensão devolve a playlist inteira ou falha, em vez de
                     // uma lista vazia/cortada que o undo restauraria por cima de tudo.
                     // Só as escritas de faixas dependem do snapshot para o undo;
                     // renomear, trocar capa ou apagar seguem sem ele, como antes.
-                    let track_write = matches!(name, "add_tracks" | "remove_tracks" | "replace_playlist_tracks");
+                    let track_write = matches!(
+                        name,
+                        "add_tracks" | "remove_tracks" | "replace_playlist_tracks"
+                    );
                     let strict = self.is_headless() || track_write;
-                    let snap_args = if guarded{serde_json::json!({"playlist_id":playlist_id,"response_format":"manifest"})}else if track_write{serde_json::json!({ "playlist_id": playlist_id, "complete": true })}else{serde_json::json!({ "playlist_id": playlist_id })};
+                    let snap_args = if guarded {
+                        serde_json::json!({"playlist_id":playlist_id,"response_format":"manifest"})
+                    } else if track_write {
+                        serde_json::json!({ "playlist_id": playlist_id, "complete": true })
+                    } else {
+                        serde_json::json!({ "playlist_id": playlist_id })
+                    };
                     if let Some(store) = opts.store {
-                        let mut snapshot=self
+                        let mut snapshot = self
                             .raw_call(cfg, &snap_id, "get_playlist_tracks", snap_args, None)
                             .await;
-                        if guarded&&snapshot.ok {
-                            let data=snapshot.data.take().unwrap_or_default();
-                            if data["revision"]!=args["expected_revision"] {return ToolResult::err("playlist_version_conflict");}
-                            if data["complete"]!=true||!data["uris"].is_array(){return ToolResult::err("snapshot_unavailable");}
-                            snapshot.data=Some(serde_json::Value::Array(data["uris"].as_array().unwrap().iter().map(|u|serde_json::json!({"uri":u})).collect()));
+                        if guarded && snapshot.ok {
+                            let data = snapshot.data.take().unwrap_or_default();
+                            if data["revision"] != args["expected_revision"] {
+                                return ToolResult::err("playlist_version_conflict");
+                            }
+                            if data["complete"] != true || !data["uris"].is_array() {
+                                return ToolResult::err("snapshot_unavailable");
+                            }
+                            snapshot.data = Some(serde_json::Value::Array(
+                                data["uris"]
+                                    .as_array()
+                                    .unwrap()
+                                    .iter()
+                                    .map(|u| serde_json::json!({"uri":u}))
+                                    .collect(),
+                            ));
                         }
                         match snapshot {
                             ToolResult { ok: true, data, .. } => {
@@ -347,7 +371,9 @@ impl Bridge {
                                 }
                             }
                             // Limite do Spotify: devolve o erro com o tempo de espera.
-                            limited if strict && limited.code.as_deref() == Some("rate_limited") => {
+                            limited
+                                if strict && limited.code.as_deref() == Some("rate_limited") =>
+                            {
                                 return limited
                             }
                             _ if strict => {
@@ -433,7 +459,7 @@ impl Bridge {
             locale: opts.locale.to_string(),
             session_id: opts.session_id.to_string(),
         };
-        if crate::tools::catalog::is_mutating(name)&&opts.mutation==MutationPolicy::Deny {
+        if crate::tools::catalog::is_mutating(name) && opts.mutation == MutationPolicy::Deny {
             return ToolResult::err("mutation_denied");
         }
         crate::tools::server::run_server_tool(name, &args, &ctx).await

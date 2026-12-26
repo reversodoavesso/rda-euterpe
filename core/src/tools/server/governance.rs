@@ -302,9 +302,25 @@ mod tests {
 
     #[test]
     fn backup_id_cannot_escape_the_backups_folder() {
-        assert_eq!(backup_file_name("snapshot-20261216-101500").as_deref(), Some("snapshot-20261216-101500.json"));
-        assert_eq!(backup_file_name("snapshot-1.json").as_deref(), Some("snapshot-1.json"));
-        for bad in ["../secrets", "..\\x", "/etc/passwd", "a/b", "C:\\x", "", ".hidden", "a..b", "x\0"] {
+        assert_eq!(
+            backup_file_name("snapshot-20261216-101500").as_deref(),
+            Some("snapshot-20261216-101500.json")
+        );
+        assert_eq!(
+            backup_file_name("snapshot-1.json").as_deref(),
+            Some("snapshot-1.json")
+        );
+        for bad in [
+            "../secrets",
+            "..\\x",
+            "/etc/passwd",
+            "a/b",
+            "C:\\x",
+            "",
+            ".hidden",
+            "a..b",
+            "x\0",
+        ] {
             assert_eq!(backup_file_name(bad), None, "{bad} deveria ser recusado");
         }
     }
