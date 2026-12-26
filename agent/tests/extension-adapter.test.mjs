@@ -32,11 +32,11 @@ function loadExtension(opts = {}) {
   const windowObj = { addEventListener() {}, euterpe: undefined };
   windowObj.top = windowObj;
 
-  const fetchImpl = (url) => {
+  const fetchImpl = (url, init) => {
     const u = String(url);
     fetchCalls.push(u);
     if (u.endsWith("/config")) return Promise.resolve(response({ version: "0.1.0", secret: "test" }));
-    const r = opts.apiResponse ? opts.apiResponse(u) : null;
+    const r = opts.apiResponse ? opts.apiResponse(u, init) : null;
     if (r) return Promise.resolve(response(r.body, r.status === undefined ? 200 : r.status));
     return Promise.resolve(response({}, 404));
   };
@@ -582,3 +582,129 @@ test("batch_create_playlists: auto-resolves non-URI track strings in background 
   assert.ok(!fetchCalls.some((u) => u.includes("/search")), "internal search used");
 });
 
+
+/** In-memory PlaylistAPI that records every write. */
+function fakePlaylist(uris, extra = {}) {
+  let nextUid = 0;
+  const row = (uri) => ({ uri, uid: "u" + nextUid++ });
+  const state = { rows: uris.map(row), calls: [] };
+  const place = (location) => {
+    if (location.after === "end") return state.rows.length;
+    const { uid } = location.before || location.after;
+    const at = state.rows.findIndex((r) => r.uid === uid);
+    assert.ok(at >= 0, "anchor must exist");
+    return location.before ? at : at + 1;
+  };
+  state.api = {
+    getContents: async (_uri, { offset, limit }) => ({ items: state.rows.slice(offset, offset + limit) }),
+    remove: async (_uri, items) => {
+      state.calls.push(["remove", items.length]);
+      state.rows = state.rows.filter((r) => !items.some((i) => i.uid === r.uid));
+    },
+    move: async (_uri, items, location) => {
+      state.calls.push(["move", items.length]);
+      const moving = items.map((i) => state.rows.find((r) => r.uid === i.uid));
+      state.rows = state.rows.filter((r) => !moving.includes(r));
+      state.rows.splice(place(location), 0, ...moving);
+    },
+    add: async (_uri, added, location) => {
+      state.calls.push(["add", added.length]);
+      state.rows.splice(place(location), 0, ...added.map(row));
+    },
+    ...extra,
+  };
+  state.uris = () => state.rows.map((r) => r.uri).join(",");
+  return state;
+}
+
+const replaceWith = (euterpe, uris) =>
+  euterpe.execSpotifyTool("replace_playlist_tracks", { playlist_id: "spotify:playlist:p1", uris });
+
+test("replace_playlist_tracks: only touches what changed", async () => {
+  for (const [from, to, calls] of [
+    ["a,b,c,d", "a,b,c,d", ""],
+    ["a,b,c,d", "d,a,b,c", "move,1"],
+    ["a,b,c,d", "b,c,d,a", "move,1"],
+    ["a,b,c,d", "a,x,c,d", "remove,1,add,1"],
+    ["a,b,c,d", "a,b,c,d,e", "add,1"],
+    ["a,b,a", "b,a", "remove,1"],
+  ]) {
+    const pl = fakePlaylist(from.split(","));
+    const { euterpe, fetchCalls } = loadExtension({ platform: { PlaylistAPI: pl.api } });
+    const res = await replaceWith(euterpe, to.split(","));
+    assert.equal(res.ok, true, `${from} -> ${to}: ${res.code}`);
+    assert.equal(pl.uris(), to);
+    assert.equal(pl.calls.join(","), calls, `${from} -> ${to}`);
+    assert.ok(!fetchCalls.some((u) => u.includes("/playlists/")));
+  }
+});
+
+/** Web API double: PUT reorders with the documented insert_before semantics. */
+function fakeWeb(uris) {
+  const state = { uris: uris.slice(), calls: [] };
+  state.respond = (u, init) => {
+    if (!u.includes("/playlists/p1/tracks")) return { status: 404, body: {} };
+    const method = (init && init.method) || "GET";
+    if (method === "GET") {
+      const q = new URL(u).searchParams;
+      const offset = Number(q.get("offset"));
+      return { body: { items: state.uris.slice(offset, offset + Number(q.get("limit"))).map((uri) => ({ track: { uri } })) } };
+    }
+    const body = JSON.parse(init.body);
+    state.calls.push(method);
+    if (method === "DELETE") state.uris = state.uris.filter((x) => !body.tracks.some((t) => t.uri === x));
+    if (method === "POST") state.uris.splice(body.position, 0, ...body.uris);
+    if (method === "PUT") {
+      assert.equal(body.uris, undefined, "must never replace the whole playlist");
+      const block = state.uris.splice(body.range_start, body.range_length);
+      const at = body.insert_before > body.range_start ? body.insert_before - body.range_length : body.insert_before;
+      state.uris.splice(at, 0, ...block);
+    }
+    return { body: { snapshot_id: "s" } };
+  };
+  return state;
+}
+
+test("replace_playlist_tracks: random edits reach the exact list on both tiers", async () => {
+  let seed = 42;
+  const rnd = (n) => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n;
+  const list = () => Array.from({ length: rnd(9) }, () => "t" + rnd(6));
+  for (let i = 0; i < 40; i++) {
+    const from = list();
+    const to = list();
+    const pl = fakePlaylist(from);
+    const platform = loadExtension({ platform: { PlaylistAPI: pl.api } });
+    assert.equal((await replaceWith(platform.euterpe, to)).ok, true);
+    assert.equal(pl.uris(), to.join(","), `platform ${from} -> ${to}`);
+
+    const web = fakeWeb(from);
+    const { euterpe } = loadExtension({ throttleTimers: true, apiResponse: web.respond });
+    const res = await replaceWith(euterpe, to);
+    assert.equal(res.ok, true, res.code);
+    assert.equal(web.uris.join(","), to.join(","), `web ${from} -> ${to}`);
+  }
+});
+
+test("replace_playlist_tracks: a failure midway is reported and a retry finishes it", async () => {
+  let failures = 1;
+  const pl = fakePlaylist(["a", "b", "c"]);
+  const add = pl.api.add;
+  pl.api.add = async (...args) => {
+    if (failures-- > 0) throw new Error("boom");
+    return add(...args);
+  };
+  const { euterpe } = loadExtension({ platform: { PlaylistAPI: pl.api } });
+  const res = await replaceWith(euterpe, ["a", "x", "c"]);
+  assert.equal(res.ok, false);
+  assert.equal(res.code, "partial_replace");
+  assert.equal(res.data.removed, 1);
+  assert.equal((await replaceWith(euterpe, ["a", "x", "c"])).ok, true);
+  assert.equal(pl.uris(), "a,x,c");
+});
+
+test("replace_playlist_tracks: unreadable contents never count as an empty playlist", async () => {
+  const pl = fakePlaylist(["a", "b"], { getContents: async () => ({}) });
+  const { euterpe } = loadExtension({ platform: { PlaylistAPI: pl.api } });
+  assert.equal((await replaceWith(euterpe, ["b", "a"])).ok, false);
+  assert.equal(pl.calls.length, 0);
+});

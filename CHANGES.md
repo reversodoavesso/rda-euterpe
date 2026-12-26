@@ -1,5 +1,17 @@
 # Euterpe — Changes
 
+# Edição de playlist só com as diferenças
+
+`replace_playlist_tracks` (também usada pelo desfazer, pelo editor web e pelo workbench) não apaga mais a playlist para adicionar tudo de novo. Compara a playlist atual com a lista pedida e só remove o que sobra, move o que está fora do lugar e adiciona o que falta, já na posição certa. Lista igual não gera escrita, e as faixas mantidas preservam a data de inclusão.
+
+- **Sidecar** (`headless-lab/sidecar/playlist_diff.go`): tudo vai em uma única alteração atômica com `REM`, `MOV` e `ADD`.
+- **Extensão** (`planPlaylistDiff` em `euterpe.js`): `PlaylistAPI.remove/move/add` por `uid`; sem ela, a Web API reordena com `range_start`/`insert_before`. Na Web API, uma faixa repetida que perde cópias sai inteira e volta, porque a remoção é por URI.
+- **Repetidas** são mantidas também na extensão; antes o desfazer as perdia.
+- **Interrupção** (erro, 429 ou 24 s): devolve `partial_replace` com o que já foi feito; repetir a chamada aplica só o que falta.
+- **Leitura inesperada** da playlist cancela a escrita em vez de contar como playlist vazia.
+
+A testar no Spotify de verdade: `MOV` no sidecar e `PlaylistAPI.move` na extensão, inclusive numa reordenação grande.
+
 # Correções de segurança e bugs (auditoria de 2026-12-16)
 
 **Status:** 308 testes Rust, 59 testes Python e 26 testes do front web passando. `cargo clippy --all-targets -D warnings` limpo. `cargo fmt --check` já falhava antes desta mudança em vários arquivos; só o arquivo novo foi formatado.

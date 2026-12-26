@@ -173,13 +173,33 @@ func addOp(uris []string) *pb.Op {
 func removeOp(position, length int) *pb.Op {
 	return &pb.Op{Kind: pb.Op_REM.Enum(), Rem: &pb.Rem{FromIndex: proto.Int32(int32(position)), Length: proto.Int32(int32(length))}}
 }
-func replaceOps(old int, uris []string) []*pb.Op {
+func insertOp(position int, uris []string) *pb.Op {
+	op := addOp(uris)
+	op.Add.AddLast = nil
+	op.Add.FromIndex = proto.Int32(int32(position))
+	return op
+}
+func moveOp(m diffMove) *pb.Op {
+	return &pb.Op{Kind: pb.Op_MOV.Enum(), Mov: &pb.Mov{FromIndex: proto.Int32(int32(m.From)), Length: proto.Int32(int32(m.Length)), ToIndex: proto.Int32(int32(m.To))}}
+}
+
+// diffOps goes out as ONE change, so the playlist never sits half edited.
+func diffOps(kept int, diff playlistDiff) []*pb.Op {
 	ops := []*pb.Op{}
-	if old > 0 {
-		ops = append(ops, removeOp(0, old))
+	for _, r := range diff.Removes {
+		ops = append(ops, removeOp(r.From, r.Length))
 	}
-	if len(uris) > 0 {
-		ops = append(ops, addOp(uris))
+	for _, m := range diff.Moves {
+		ops = append(ops, moveOp(m))
+	}
+	length := kept
+	for _, a := range diff.Adds {
+		if a.At == length {
+			ops = append(ops, addOp(a.URIs))
+		} else {
+			ops = append(ops, insertOp(a.At, a.URIs))
+		}
+		length += len(a.URIs)
 	}
 	return ops
 }
@@ -494,8 +514,13 @@ func (b *backend) execute(ctx context.Context, name string, a arguments) (any, e
 			}
 			data = map[string]any{"added": len(uris)}
 		case "replace_playlist_tracks":
-			ops = replaceOps(len(list.Contents.Items), uris)
-			data = map[string]any{"replaced": len(uris)}
+			current := make([]string, len(list.Contents.Items))
+			for i, item := range list.Contents.Items {
+				current[i] = item.GetUri()
+			}
+			diff := planPlaylistDiff(current, uris)
+			ops = diffOps(len(current)-diff.Removed, diff)
+			data = map[string]any{"replaced": len(uris), "removed": diff.Removed, "moved": diff.Moved, "added": diff.Added}
 		case "remove_tracks":
 			targets := map[string]bool{}
 			for _, uri := range uris {
