@@ -44,13 +44,24 @@ async fn config_exposes_secret_and_version() {
 #[tokio::test]
 async fn foreign_websites_cannot_reach_the_daemon() {
     let daemon = spawn().await;
-    for (path, post) in [("/config", false), ("/storage/erase", true), ("/chat", true)] {
+    for (path, post) in [
+        ("/config", false),
+        ("/storage/erase", true),
+        ("/chat", true),
+    ] {
         let req = if post {
-            daemon.http().post(format!("{}{path}", daemon.base())).body("{}")
+            daemon
+                .http()
+                .post(format!("{}{path}", daemon.base()))
+                .body("{}")
         } else {
             daemon.http().get(format!("{}{path}", daemon.base()))
         };
-        let res = req.header("origin", "https://evil.example").send().await.unwrap();
+        let res = req
+            .header("origin", "https://evil.example")
+            .send()
+            .await
+            .unwrap();
         assert_eq!(res.status(), 403, "{path} deveria recusar origem estranha");
         assert!(res.headers().get("access-control-allow-origin").is_none());
         let body: serde_json::Value = res.json().await.unwrap();
@@ -316,7 +327,10 @@ async fn mcp_protocol_over_http() {
         .await
         .unwrap();
     let body: serde_json::Value = listed.json().await.unwrap();
-    assert_eq!(body["result"]["tools"].as_array().unwrap().len(), 45 + euterpe::tools::workbench::definitions().len());
+    assert_eq!(
+        body["result"]["tools"].as_array().unwrap().len(),
+        45 + euterpe::tools::workbench::definitions().len()
+    );
 
     // Método desconhecido ⇒ -32601.
     let unknown = client

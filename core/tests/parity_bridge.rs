@@ -342,7 +342,11 @@ async fn observed_change_does_not_replace_the_undo_snapshot() {
         .state
         .store
         .with(|c| {
-            snapshots::save_snapshot(c, "p", &["spotify:track:a".into(), "spotify:track:b".into()]);
+            snapshots::save_snapshot(
+                c,
+                "p",
+                &["spotify:track:a".into(), "spotify:track:b".into()],
+            );
             Ok(())
         })
         .unwrap();
@@ -382,7 +386,10 @@ async fn observed_change_does_not_replace_the_undo_snapshot() {
         .unwrap();
     assert_eq!(
         undo,
-        Some(vec!["spotify:track:a".to_string(), "spotify:track:b".to_string()]),
+        Some(vec![
+            "spotify:track:a".to_string(),
+            "spotify:track:b".to_string()
+        ]),
         "o undo precisa restaurar o estado anterior à escrita, não o observado"
     );
 }

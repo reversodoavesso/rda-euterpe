@@ -468,7 +468,7 @@ impl Respond for Analyst {
                 .unwrap(),
         )
         .unwrap();
-        if input.get("metrics").is_some(){
+        if input.get("metrics").is_some() {
             return ResponseTemplate::new(200).set_body_json(json!({"choices":[{"message":{"content":json!({"coherence_notes":["Critérios limitados aos metadados."],"sequence_notes":["A sequência foi amostrada."],"missing_evidence":["Características sonoras não fornecidas."],"warnings":[]}).to_string()}}],"usage":{"prompt_tokens":100,"completion_tokens":100}}));
         }
         let rows = input["tracks"].as_array().unwrap();
@@ -501,15 +501,42 @@ async fn subjective_analysis_uses_bounded_batches_and_preserves_evidence() {
     assert_eq!(end["result"]["metadata_evidence_count"], 45);
     let selection=run(&d,"s","selection_build",json!({"dataset_id":dataset,"analysis_id":op["operation_id"],"min_score":0.7,"sort_by":"score","max_per_artist":2,"max_tracks":20})).await;
     assert_eq!(selection["selected"], 20);
-    let p=run(&d,"s","selection_preview",json!({"selection_id":selection["selection_id"]})).await;
-    assert_eq!(p["review_required"],true);
-    let blocked=run(&d,"s","selection_apply",json!({"preview_id":p["preview_id"]})).await;
-    assert_eq!(wait(&d,"s",blocked["operation_id"].as_str().unwrap()).await["error"],"selection_review_required");
-    let review=run(&d,"s","selection_review",json!({"selection_id":selection["selection_id"]})).await;
-    let end=wait(&d,"s",review["operation_id"].as_str().unwrap()).await;
-    assert_eq!(end["status"],"completed","{end}");
-    assert_eq!(end["result"]["metrics"]["deterministic_coverage"],"complete");
-    assert_eq!(end["result"]["metrics"]["semantic_coverage"],"sample_and_aggregate_only");
+    let p = run(
+        &d,
+        "s",
+        "selection_preview",
+        json!({"selection_id":selection["selection_id"]}),
+    )
+    .await;
+    assert_eq!(p["review_required"], true);
+    let blocked = run(
+        &d,
+        "s",
+        "selection_apply",
+        json!({"preview_id":p["preview_id"]}),
+    )
+    .await;
+    assert_eq!(
+        wait(&d, "s", blocked["operation_id"].as_str().unwrap()).await["error"],
+        "selection_review_required"
+    );
+    let review = run(
+        &d,
+        "s",
+        "selection_review",
+        json!({"selection_id":selection["selection_id"]}),
+    )
+    .await;
+    let end = wait(&d, "s", review["operation_id"].as_str().unwrap()).await;
+    assert_eq!(end["status"], "completed", "{end}");
+    assert_eq!(
+        end["result"]["metrics"]["deterministic_coverage"],
+        "complete"
+    );
+    assert_eq!(
+        end["result"]["metrics"]["semantic_coverage"],
+        "sample_and_aggregate_only"
+    );
 }
 
 #[tokio::test]
@@ -590,9 +617,15 @@ async fn failed_workflow_resumes_its_child_and_waits_for_completion() {
     let (server, b) = backend(150).await;
     b.lock().unwrap().fail_offset = Some(50);
     let d = spawn_with(|c| c.headless_url = server.uri()).await;
-    let start = run(&d, "s", "playlist_workflow_start", json!({
-        "playlist_id":"p", "selection_rules":{"max_tracks":30}, "apply":false
-    })).await;
+    let start = run(
+        &d,
+        "s",
+        "playlist_workflow_start",
+        json!({
+            "playlist_id":"p", "selection_rules":{"max_tracks":30}, "apply":false
+        }),
+    )
+    .await;
     let id = start["operation_id"].as_str().unwrap();
     let failed = settle(&d, "s", id).await;
     assert_eq!(failed["status"], "failed", "{failed}");

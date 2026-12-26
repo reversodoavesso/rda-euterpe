@@ -263,7 +263,10 @@ pub async fn models(State(state): State<AppState>, Query(q): Query<ModelsQuery>)
         },
     };
     // Mesma regra do teste: a chave salva só vai para o endereço configurado.
-    let same_endpoint = q.base_url.as_deref().is_none_or(|u| same_base_url(u, &base_url));
+    let same_endpoint = q
+        .base_url
+        .as_deref()
+        .is_none_or(|u| same_base_url(u, &base_url));
     let base_url = q.base_url.unwrap_or(base_url);
     let key = q.api_key.or_else(|| {
         same_endpoint

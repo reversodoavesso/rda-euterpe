@@ -87,7 +87,12 @@ pub enum DebugLevel {
 #[serde(tag = "type")]
 pub enum ServerMsg {
     #[serde(rename = "tool.outcome")]
-    ToolOutcome { id: String, name: String, ok: bool, code: Option<String> },
+    ToolOutcome {
+        id: String,
+        name: String,
+        ok: bool,
+        code: Option<String>,
+    },
     #[serde(rename = "hello.ok")]
     HelloOk { version: String },
     #[serde(rename = "pong")]

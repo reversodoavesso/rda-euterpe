@@ -234,8 +234,12 @@ async fn storage_reports_and_erases_only_with_an_explicit_scope() {
 async fn provider_test_never_sends_the_saved_key_to_another_address() {
     use wiremock::{matchers::any, Mock, MockServer, ResponseTemplate};
     let daemon = spawn().await;
-    euterpe::secrets::set_provider_key_at(&daemon.state.cfg.data_dir, "deepseek", "sk-guardada-123")
-        .expect("grava chave");
+    euterpe::secrets::set_provider_key_at(
+        &daemon.state.cfg.data_dir,
+        "deepseek",
+        "sk-guardada-123",
+    )
+    .expect("grava chave");
 
     let other = MockServer::start().await;
     Mock::given(any())
@@ -283,7 +287,9 @@ async fn models_listing_and_endpoint_change_do_not_leak_the_saved_key() {
         .unwrap();
     for req in other.received_requests().await.unwrap_or_default() {
         assert!(
-            !req.headers.iter().any(|(_, v)| v.to_str().unwrap_or("").contains("sk-guardada-456")),
+            !req.headers
+                .iter()
+                .any(|(_, v)| v.to_str().unwrap_or("").contains("sk-guardada-456")),
             "/models mandou a chave salva para outro endereço"
         );
     }
@@ -296,5 +302,8 @@ async fn models_listing_and_endpoint_change_do_not_leak_the_saved_key() {
         .send()
         .await
         .unwrap();
-    assert_eq!(euterpe::secrets::provider_key_at(&data_dir, "deepseek"), None);
+    assert_eq!(
+        euterpe::secrets::provider_key_at(&data_dir, "deepseek"),
+        None
+    );
 }

@@ -386,13 +386,22 @@ impl Config {
         if let Some(url) = shared_ai.as_ref() {
             let mut provider = ProviderConfig::preset("rda").unwrap();
             let base = url.trim_end_matches('/');
-            provider.base_url = if base.ends_with("/v1") { base.to_string() } else { format!("{base}/v1") };
-            provider.default_model = Some(pick("RDA_AI_MODEL").unwrap_or_else(|| "rda/chat-default".into()));
-            provider.curation_model = Some(pick("RDA_AI_CURATION_MODEL").unwrap_or_else(|| "rda/reasoning".into()));
+            provider.base_url = if base.ends_with("/v1") {
+                base.to_string()
+            } else {
+                format!("{base}/v1")
+            };
+            provider.default_model =
+                Some(pick("RDA_AI_MODEL").unwrap_or_else(|| "rda/chat-default".into()));
+            provider.curation_model =
+                Some(pick("RDA_AI_CURATION_MODEL").unwrap_or_else(|| "rda/reasoning".into()));
             providers.retain(|p| p.id != "rda");
             providers.push(provider);
         }
-        let active_provider = shared_ai.as_ref().map(|_| "rda".to_string()).or_else(|| pick("EUTERPE_PROVIDER"))
+        let active_provider = shared_ai
+            .as_ref()
+            .map(|_| "rda".to_string())
+            .or_else(|| pick("EUTERPE_PROVIDER"))
             .or_else(|| {
                 file.get("activeProvider")
                     .and_then(|v| v.as_str())
@@ -430,8 +439,16 @@ impl Config {
             db_path: paths::db_path(),
             providers,
             active_provider,
-            active_model: if shared_ai.is_some() { default_model } else { pick("LLM_CHAT_MODEL").unwrap_or(default_model) },
-            curation_model: if shared_ai.is_some() { default_curation } else { pick("LLM_CURATION_MODEL").unwrap_or(default_curation) },
+            active_model: if shared_ai.is_some() {
+                default_model
+            } else {
+                pick("LLM_CHAT_MODEL").unwrap_or(default_model)
+            },
+            curation_model: if shared_ai.is_some() {
+                default_curation
+            } else {
+                pick("LLM_CURATION_MODEL").unwrap_or(default_curation)
+            },
             mutation_policy,
             web_search,
             searxng_url: pick("SEARXNG_URL").unwrap_or_else(|| "http://127.0.0.1:8888".to_string()),
@@ -696,15 +713,22 @@ mod tests {
 
     #[test]
     fn shared_provider_uses_hub_aliases_and_overrides_legacy_environment() {
-        let c = Config::from_sources(&serde_json::Value::Null, &env(&[
-            ("RDA_AI_URL", "http://ai-gateway:4010"),
-            ("LLM_CHAT_MODEL", "legacy-model"),
-            ("EUTERPE_PROVIDER", "deepseek"),
-        ])).unwrap();
+        let c = Config::from_sources(
+            &serde_json::Value::Null,
+            &env(&[
+                ("RDA_AI_URL", "http://ai-gateway:4010"),
+                ("LLM_CHAT_MODEL", "legacy-model"),
+                ("EUTERPE_PROVIDER", "deepseek"),
+            ]),
+        )
+        .unwrap();
         assert_eq!(c.active_provider, "rda");
         assert_eq!(c.active_model, "rda/chat-default");
         assert_eq!(c.curation_model, "rda/reasoning");
-        assert_eq!(c.provider("rda").unwrap().base_url, "http://ai-gateway:4010/v1");
+        assert_eq!(
+            c.provider("rda").unwrap().base_url,
+            "http://ai-gateway:4010/v1"
+        );
     }
 
     #[test]
