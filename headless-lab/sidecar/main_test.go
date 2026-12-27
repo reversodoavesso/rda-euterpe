@@ -245,3 +245,23 @@ func TestUnavailableMetadataRetainsOrderAndDuplicates(t *testing.T) {
 		t.Fatal("snapshot lost items")
 	}
 }
+
+func TestPlaylistTracksReportWhoAddedEachRow(t *testing.T) {
+	list := page("r", false, a, a, b)
+	list.Contents.Items[0].Attributes = &pb.ItemAttributes{AddedBy: proto.String("maicon"), Timestamp: proto.Int64(1000)}
+	list.Contents.Items[1].Attributes = &pb.ItemAttributes{AddedBy: proto.String("spotify:user:bruna"), Timestamp: proto.Int64(2000)}
+	for _, format := range []string{"", "page"} {
+		f := &fake{pages: []*pb.SelectedListContent{list}}
+		data, err := (&backend{sp: f}).execute(context.Background(), "get_playlist_tracks", arguments{PlaylistID: pid, ResponseFormat: format})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if format == "page" {
+			data = data.(map[string]any)["items"]
+		}
+		rows := data.([]map[string]any)
+		if rows[0]["added_by"] != "maicon" || rows[0]["added_at"] != "1970-01-01T00:00:01Z" || rows[1]["added_by"] != "bruna" || rows[1]["added_at"] != "1970-01-01T00:00:02Z" || rows[2]["added_by"] != nil || rows[2]["added_at"] != nil {
+			t.Fatal("wrong attribution", format, rows)
+		}
+	}
+}

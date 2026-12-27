@@ -438,6 +438,18 @@
 
     // Normalizes the several track payload shapes (LibraryAPI/PlaylistAPI/web
     // API) into a single {uri, name, artists, artist_ids, album, duration_ms}.
+    // Linha de playlist: a faixa mais quem adicionou e quando. A PlaylistAPI usa
+    // addedAt/addedBy.username; a Web API usa added_at/added_by.id.
+    function mapPlaylistTrack(it) {
+      const by = it.addedBy ?? it.added_by;
+      const user = typeof by === "string" ? by : by?.username ?? by?.id ?? by?.uri;
+      return {
+        ...mapTrack(it),
+        added_by: user ? String(user).replace(/^spotify:user:/, "") : null,
+        added_at: it.addedAt ?? it.added_at ?? null,
+      };
+    }
+
     function mapTrack(it) {
       const uri = it.uri || it.track?.uri;
       const id = uri ? idOf(uri) : null;
@@ -552,7 +564,7 @@
               if (page.length < MAX_PAGE_SIZE) break;
               offset += MAX_PAGE_SIZE;
             }
-            return items.map(mapTrack);
+            return items.map(mapPlaylistTrack);
           } catch (err) {
             dbg("[tier] PlaylistAPI.playlistTracks failed: " + (err?.message || err));
             return null;
@@ -1692,7 +1704,7 @@
             if (tracks === null) {
               try {
                 const items = await paginate(`/playlists/${idOf(args.playlist_id)}/tracks`, complete ? MAX_PAGE_SIZE : PAGE_SIZE, cap);
-                tracks = items.map(mapTrack);
+                tracks = items.map(mapPlaylistTrack);
               } catch (err) {
                 if (complete) throw err && err.code === 429 ? err : new Error("snapshot_unavailable");
                 tracks = [];

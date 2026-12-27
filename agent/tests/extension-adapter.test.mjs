@@ -708,3 +708,26 @@ test("replace_playlist_tracks: unreadable contents never count as an empty playl
   assert.equal((await replaceWith(euterpe, ["b", "a"])).ok, false);
   assert.equal(pl.calls.length, 0);
 });
+
+test("get_playlist_tracks: reports who added each track and when on both tiers", async () => {
+  const items = [
+    { uri: "spotify:track:t1", name: "One", addedAt: "2026-12-27T10:00:00Z", addedBy: { username: "bruna" } },
+    { uri: "spotify:track:t2", name: "Two" },
+  ];
+  const platform = loadExtension({ platform: { PlaylistAPI: { getContents: async () => ({ items }) } } });
+  const res = await platform.euterpe.execSpotifyTool("get_playlist_tracks", { playlist_id: "p1" });
+  assert.equal(res.ok, true, res.code);
+  assert.deepEqual([res.data[0].added_by, res.data[0].added_at], ["bruna", "2026-12-27T10:00:00Z"]);
+  assert.deepEqual([res.data[1].added_by, res.data[1].added_at], [null, null]);
+
+  const web = loadExtension({
+    throttleTimers: true,
+    apiResponse: (u) =>
+      u.includes("/playlists/p1/tracks")
+        ? { body: { items: [{ added_at: "2026-12-27T10:00:00Z", added_by: { id: "bruna" }, track: { uri: "spotify:track:t1", name: "One", artists: [] } }], next: null, total: 1 } }
+        : null,
+  });
+  const viaWeb = await web.euterpe.execSpotifyTool("get_playlist_tracks", { playlist_id: "p1" });
+  assert.equal(viaWeb.ok, true, viaWeb.code);
+  assert.deepEqual([viaWeb.data[0].added_by, viaWeb.data[0].added_at], ["bruna", "2026-12-27T10:00:00Z"]);
+});
