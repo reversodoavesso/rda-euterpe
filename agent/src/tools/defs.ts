@@ -180,7 +180,7 @@ export const clientTools: ToolDef[] = [
   ),
   def(
     "get_playlist_tracks",
-    "Returns the tracks of a playlist (uri, name, artists, album, duration).",
+    "Returns the tracks of a playlist in order (uri, name, artists, album, duration, added_by, added_at). In collaborative playlists added_by is the username of who added the track; null when Spotify does not say.",
     { playlist_id: { type: "string", description: "playlist ID or URI" } },
     ["playlist_id"],
     "client"

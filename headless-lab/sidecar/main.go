@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"math/big"
 	"net/http"
 	"net/url"
@@ -294,6 +295,27 @@ func (b *backend) tracks(ctx context.Context, items []*pb.Item) ([]map[string]an
 	return out, nil
 }
 
+// playlistTracks adds who put each row in the playlist and when. The metadata map
+// is shared between repeated songs, so every row gets its own copy.
+func (b *backend) playlistTracks(ctx context.Context, items []*pb.Item) ([]map[string]any, error) {
+	tracks, err := b.tracks(ctx, items)
+	if err != nil {
+		return nil, err
+	}
+	for i, item := range items {
+		row := maps.Clone(tracks[i])
+		row["added_by"], row["added_at"] = nil, nil
+		if user := strings.TrimPrefix(item.GetAttributes().GetAddedBy(), "spotify:user:"); user != "" {
+			row["added_by"] = user
+		}
+		if ms := item.GetAttributes().GetTimestamp(); ms > 0 {
+			row["added_at"] = time.UnixMilli(ms).UTC().Format(time.RFC3339)
+		}
+		tracks[i] = row
+	}
+	return tracks, nil
+}
+
 func (b *backend) execute(ctx context.Context, name string, a arguments) (any, error) {
 	switch name {
 	case "get_saved_tracks":
@@ -478,7 +500,7 @@ func (b *backend) execute(ctx context.Context, name string, a arguments) (any, e
 			if end > len(list.Contents.Items) {
 				end = len(list.Contents.Items)
 			}
-			tracks, err := b.tracks(ctx, list.Contents.Items[a.Offset:end])
+			tracks, err := b.playlistTracks(ctx, list.Contents.Items[a.Offset:end])
 			if err != nil {
 				return nil, err
 			}
@@ -488,7 +510,7 @@ func (b *backend) execute(ctx context.Context, name string, a arguments) (any, e
 			}
 			return map[string]any{"items": tracks, "offset": a.Offset, "next_offset": next, "total": len(list.Contents.Items), "revision": base64.RawURLEncoding.EncodeToString(list.Revision), "complete": end == len(list.Contents.Items)}, nil
 		}
-		return b.tracks(ctx, list.Contents.Items)
+		return b.playlistTracks(ctx, list.Contents.Items)
 	}
 	if a.ExpectedRevision != "" && a.ExpectedRevision != base64.RawURLEncoding.EncodeToString(list.Revision) {
 		return nil, failure("playlist_version_conflict")

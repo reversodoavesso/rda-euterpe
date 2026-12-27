@@ -350,7 +350,7 @@
     "side": "client"
   },
   {
-    "description": "Returns the tracks of a playlist (uri, name, artists, album, duration).",
+    "description": "Returns the tracks of a playlist in order (uri, name, artists, album, duration, added_by, added_at). In collaborative playlists added_by is the username of who added the track; null when Spotify does not say.",
     "name": "get_playlist_tracks",
     "parameters": {
       "properties": {

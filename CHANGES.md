@@ -1,5 +1,9 @@
 # Euterpe — Changes
 
+# Quem adicionou cada faixa
+
+`get_playlist_tracks` devolve `added_by` (usuário do Spotify) e `added_at` em cada faixa. O Spotify já mandava os dois, mas o sidecar e a extensão os descartavam, então não dava para saber o que cada pessoa adicionou numa playlist colaborativa. Faixas repetidas mantêm autor e data próprios; sem a informação, os campos vêm `null`.
+
 # Edição de playlist só com as diferenças
 
 `replace_playlist_tracks` (também usada pelo desfazer, pelo editor web e pelo workbench) não apaga mais a playlist para adicionar tudo de novo. Compara a playlist atual com a lista pedida e só remove o que sobra, move o que está fora do lugar e adiciona o que falta, já na posição certa. Lista igual não gera escrita, e as faixas mantidas preservam a data de inclusão.
